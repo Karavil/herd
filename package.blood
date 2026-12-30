@@ -1,6 +1,6 @@
 Package {
     name: "herd"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "herd.main"
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

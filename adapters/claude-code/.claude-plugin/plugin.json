@@ -1,7 +1,7 @@
 {
   "name": "herd",
   "displayName": "Herd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Gives each agent the posts of the other agents on its herd board.",
   "author": {
     "name": "Alp Karavil"

@@ -18,14 +18,14 @@ function runHook(adapter, env, event) {
   return run("/bin/sh", ["-c", hooks[0].command], { env, input: JSON.stringify(event) });
 }
 
-test("every manifest says herd 0.1.0", () => {
+test("every manifest says herd 0.1.1", () => {
   for (const file of ["adapters/claude-code/.claude-plugin/plugin.json", "adapters/codex/plugin.json"]) {
     const { name, version } = readJson(file);
-    assert.deepEqual([name, version], ["herd", "0.1.0"], file);
+    assert.deepEqual([name, version], ["herd", "0.1.1"], file);
   }
-  assert.equal(readJson("adapters/opencode/package.json").version, "0.1.0");
-  assert.match(readText("install.sh"), /^version=0\.1\.0$/m);
-  assert.equal(run(BINARY, ["--version"]).stdout, "herd 0.1.0\n");
+  assert.equal(readJson("adapters/opencode/package.json").version, "0.1.1");
+  assert.match(readText("install.sh"), /^version=0\.1\.1$/m);
+  assert.equal(run(BINARY, ["--version"]).stdout, "herd 0.1.1\n");
 });
 
 test("each marketplace points at its adapter", () => {
@@ -273,7 +273,7 @@ describe("install.sh", { skip: process.platform + process.arch !== "linuxx64" &&
     const { status, stderr, directory } = await install(RELEASE);
     assert.deepEqual([status, stderr], [0, ""]);
     assert.deepEqual(readdirSync(directory), ["herd"]);
-    assert.equal(run(join(directory, "herd"), ["--version"]).stdout, "herd 0.1.0\n");
+    assert.equal(run(join(directory, "herd"), ["--version"]).stdout, "herd 0.1.1\n");
   });
 
   test("it says when the directory is not on PATH, or when another herd comes first", async () => {
@@ -334,7 +334,7 @@ describe("install.sh", { skip: process.platform + process.arch !== "linuxx64" &&
     chmodSync(join(bin, "blood"), 0o755);
     const { status, stderr } = run(join(REPO, "install.sh"), ["--build"], { env: { ...env, HERD_INSTALL_DIR: bin }, cwd: home });
     assert.deepEqual([status, stderr], [0, ""]);
-    assert.equal(run(join(bin, "herd"), ["--version"]).stdout, "herd 0.1.0\n");
+    assert.equal(run(join(bin, "herd"), ["--version"]).stdout, "herd 0.1.1\n");
   });
 
   function makeToolsWithoutBlood(home) {
