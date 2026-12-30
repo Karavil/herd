@@ -131,7 +131,7 @@ test "a cursor comes back from its text, and nothing else is one" {
     for text in ["0", "w1:812", "w1:812,sub-2-1:9", "board.jsonl:3,a:1"] { assert Cursor.parse(text)?.to_text() == text }
     assert Cursor.parse("")?.to_text() == "0"
     assert Cursor.parse("a:5,a:9,a:2")?.to_text() == "a:9"
-    for wrong in ["7", "a", "a:", "a:x", ":1", "../a:1", "a:b:1", "a:1,", "a:-1", "a:99999999999999999999"] {
+    for wrong in ["7", "a", "a:", "a:x", ":1", "../a:1", "a:b:1", "a:1,", "a:-1", "a:99999999999999999999", "a;id;:1", "a b:1", "a'b:1", "$$(id):1", "a\nb:1", "-a:1", ".a:1", "A:1"] {
         let refused: Option<Cursor> = try Cursor.parse(wrong)
         assert refused is .None
     }

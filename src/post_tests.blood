@@ -1,0 +1,71 @@
+namespace herd
+
+const TARGET: str = "/home/me/.bashrc"
+
+/// Puts a link in the place of a file just before `post` opens it.
+priv layer LinkingFs: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(".jsonl") {
+            std.sys.Fs.remove_tree(path)?
+            std.sys.Fs.symlink(TARGET, path)?
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "a post is refused when the file of its author is a link or a directory, and nothing is written" {
+    provide { Fakes } {
+        let run = make_run()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        std.sys.write_text(TARGET, "mine")?
+        std.sys.Fs.symlink(TARGET, "$run/board/linked.jsonl")?
+        std.sys.Fs.symlink("/home/me/new", "$run/board/dangling.jsonl")?
+        std.sys.Fs.make_dir_all("$run/board/directory.jsonl")?
+        for from in ["linked", "dangling", "directory"] {
+            assert ask(["post", "$run", "--from", "$from", "--kind", "claim", "x"])? == "1 file_failed"
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("is not a regular file")
+        }
+        assert std.sys.Fs.read_text(TARGET)? == "mine" && !std.sys.Fs.exists("/home/me/new")?
+        assert ask(["post", "$run", "--from", "w1", "--kind", "claim", "x"])? == "1\n"
+    }
+}
+
+test "a post is refused when a link takes the place of the file before it is opened" {
+    provide { Fakes } {
+        let run = make_run()?
+        std.sys.Fs.make_dir_all("/home/me")?
+        assert ask(["post", "$run", "--from", "w1", "--kind", "claim", "x"])? == "1\n"
+        provide { LinkingFs } {
+            for from in ["w1", "new"] { assert ask(["post", "$run", "--from", "$from", "--kind", "claim", "y"])? == "1 file_failed" }
+        }
+        assert !std.sys.Fs.exists(TARGET)?
+    }
+}
+
+/// A file that is stale until the clock has moved on 75 ms, and with /stuck for ever. With /torn, it is stale once it
+/// has been written.
+priv layer StaleLog: std.sys.Fs needs { std.sys.Clock, std.sys.Fs } {
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        if std.sys.Clock.now() < 75_000_000 || std.sys.Fs.exists("/stuck")? { fail std.sys.io(.Other { code: 116 }, "") }
+        std.sys.Fs.size(fd)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/torn")? { fail std.sys.io(.Other { code: 116 }, "") }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+test "a post tries again while its file is stale, but not once it has written" {
+    for (problem, answer, count) in [("/none", "2\n", 2u64), ("/stuck", "1 file_failed", 1u64), ("/torn", "1 file_failed", 2u64)] {
+        provide { Fakes } {
+            let run = make_run()?
+            assert ask(["post", "$run", "--from", "w1", "--kind", "claim", "x"])? == "1\n"
+            std.sys.write_text(problem, "")?
+            provide { StaleLog } { assert ask(["post", "$run", "--from", "w1", "--kind", "claim", "y"])? == answer }
+            assert answer == "2\n" || std.sys.Stdio.Capture.stderr_text()?.contains("$run/board/w1.jsonl")
+            assert count_lines(std.sys.Fs.read("$run/board/w1.jsonl")?) == count
+        }
+    }
+}

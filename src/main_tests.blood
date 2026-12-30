@@ -242,3 +242,24 @@ test "writers at the same time lose no entry and cut none, with a name each or o
         assert places.contains("one 100")
     }
 }
+
+test "the text list of patches quotes a name that a shell would read more into" {
+    provide { Fakes } {
+        let run = make_run()?
+        for name in ["a.patch", "b;id;.patch", "c'$$(id).patch", "d\nid #.patch"] { std.sys.write_text("$run/patches/$name", "x")? }
+        let lines = ask(["patches", "$run"])?.split("\n")
+        assert lines[0].starts_with("$run/patches/a.patch 1 bytes ")
+        assert lines[1].starts_with("'$run/patches/b;id;.patch' 1 bytes ")
+        assert lines[2].starts_with(r"'/runs/1970-01-01-r/patches/c'\''$(id).patch' 1 bytes ")
+        assert lines[3].starts_with("1 ") && !lines[3].contains("id #") && lines.len() == 5
+        let listed = std.json.Cursor.new(ask(["patches", "$run", "--json"])?).field("patches")?
+        assert listed.index(3)?.field("path")?.as_str()? == "$run/patches/d\nid #.patch"
+        assert ask(["status", "$run"])?.contains("patches: 4\n")
+    }
+}
+
+test "the help names the kinds of post" {
+    provide { Fakes } {
+        assert ask(["--help"])?.contains("Add a claim, finding, warn, patch, done or question to a board")
+    }
+}

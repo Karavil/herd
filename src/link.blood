@@ -108,10 +108,15 @@ priv fn take_turn(turn: str, link: str, held: str) needs { std.sys.Clock, std.sy
         }
         std.sys.Clock.sleep(WAIT)
     }
-    // The directory goes only when the link is in its place, or when there was none to put back.
+    // The directory goes only when the link is in its place, or when there was none to put back. Quoting a ' takes a \,
+    // which JSON doubles, so a command copied from the JSON of this failure would run the rest of the path.
     let (t, l, h) = (quote_word(turn), quote_word(link), quote_word(held))
-    let repair = "mv -n $h $l; if [ -e $l ] || [ ! -e $h ]; then rm -r $t; fi"
-    fail Failure { error: .BoardBusy, message: "another command has been changing the board of this thread for too long. If it died, run: $repair" }
+    let repair = if turn.contains("'") {
+        "move $held to $link unless that is there, and then remove $turn. The paths hold a ', so quote them yourself."
+    } else {
+        "run: mv -n $h $l; if [ -e $l ] || [ ! -e $h ]; then rm -r $t; fi"
+    }
+    fail Failure { error: .BoardBusy, message: "another command has been changing the board of this thread for too long. If it died, $repair" }
 }
 
 /// Moves the link to `held` and gives the name in it, or none when there is no link.
@@ -140,6 +145,12 @@ priv fn read_name(link: str, bytes: Vec<u8>) -> str fails { Failure } {
 priv fn check_run_name(name: str, place: str) fails { Failure } {
     let is_path = name.starts_with("/") && name != "/" && std.path.normalize(name) == name
     let is_run = is_path || name != "" && !name.starts_with(".") && !name.contains("/")
-    for byte in std.bytes.of_str(name) { is_run = is_run && byte >= ' ' && byte != 127 }
-    if !is_run || name.trim() != name { fail Failure { error: .BadLink, message: "$place does not lead to a run.", path: .Some(place.clone()) } }
+    if !is_run || !is_line(name) { fail Failure { error: .BadLink, message: "$place does not lead to a run.", path: .Some(place.clone()) } }
+}
+
+/// Whether `text` is one line, with no control character and no space around it.
+pub fn is_line(text: str) -> bool {
+    let is_line = text.trim() == text
+    for byte in std.bytes.of_str(text) { is_line = is_line && byte >= ' ' && byte != 127 }
+    is_line
 }

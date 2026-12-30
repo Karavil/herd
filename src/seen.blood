@@ -81,11 +81,16 @@ pub fn count_unread(run: str, receipt: Receipt) -> Seen needs { std.sys.Clock, s
     Seen { ts: receipt.ts.clone(), unread }
 }
 
-/// None also for a file that holds no receipt, which then counts as nothing seen.
+/// None also for a file that holds no receipt, or one with a cursor that is refused, which then counts as nothing seen.
 priv fn read_receipt(path: str) -> Option<Receipt> needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
     let receipt: Option<Receipt> = try std.json.decode<Receipt>(text ?? "")
-    receipt
+    let read = receipt ?? return .None
+    for cursor in [read.cursor.clone(), if read.skipped is .Some(skipped) { skipped.since.clone() } else { "0" }] {
+        let parsed: Option<Cursor> = try Cursor.parse(cursor)
+        if parsed is .None { return .None }
+    }
+    .Some(read)
 }
 
 /// The time now, to the millisecond.

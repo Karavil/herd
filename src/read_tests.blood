@@ -97,3 +97,32 @@ test "an entry of the first version is for all, and one that has no use for the 
     assert entry.to.is_empty() && entry.files.is_empty()
     assert std.json.encode(entry) == line
 }
+
+test "a file whose name no writer has is not read, and does not reach the cursor" {
+    provide { Fakes } {
+        let run = make_run()?
+        write_entry(run, "w1", "2026-01-01T00:00:00Z", "x")?
+        let log = std.sys.Fs.read_text("$run/board/w1.jsonl")?
+        for name in ["a;id;", "a b", "a'b", "a\"b", "$$(id)", "a\nb", "-a"] { std.sys.write_text("$run/board/$name.jsonl", log)? }
+        assert ask(["read", "$run"])? == "2026-01-01T00:00:00Z w1 finding: x\nnext: --since w1:${log.len()}\n"
+    }
+}
+
+test "every name that an agent can have gives a file that is read" {
+    for name in ["parent", "sub:2.1", "jam_Me", "W 1", "\u{e9}t\u{e9}", "9", "-x-"] { assert is_writer(name_file(name)) }
+}
+
+test "the cursor that is printed is one word for a shell" {
+    assert format_entries(Entries { entries: [], next_cursor: "a;id;:5", unreadable: [] }) == "next: --since 'a;id;:5'\n"
+}
+
+test "what a board holds as its id never reaches the name of a file" {
+    provide { Fakes } {
+        let run = make_run()?
+        for id in ["../evil", "/etc", "", "a;id;", "a\nb"] {
+            std.sys.write_text("$run/.id", id)?
+            let name = identify_run(run)
+            assert name.len() == 16 && is_writer(name)
+        }
+    }
+}

@@ -30,9 +30,16 @@ priv fn parse_mark(text: str) -> Option<Mark> {
     .Some(Mark { writer: pair.before, offset })
 }
 
-/// Whether `name` can be the name of a writer's file and stand in a cursor.
+/// Whether `name` can be the name of a writer's file and stand in a cursor. `name_file` gives no other. Anyone who can
+/// write to the disk of a board can put a file there, and its name would reach the commands that agents are told to run.
 pub fn is_writer(name: str) -> bool {
-    name != "" && !name.starts_with(".") && !name.contains("/") && !name.contains(":") && !name.contains(",")
+    let is_name = name != ""
+    for i in 0..name.len() {
+        let byte = std.bytes.of_str(name)[i]
+        let is_word = byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9'
+        is_name = is_name && (is_word || i > 0 && (byte == '-' || byte == '_' || byte == '.'))
+    }
+    is_name
 }
 
 pub fn Cursor.to_text(cursor: Cursor) -> str {

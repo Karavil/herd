@@ -18,7 +18,7 @@ pub enum Command {
         @cli.Command(help: "The root thread whose agents share the run. Without it, the one that HERD_THREAD, Codex or Claude Code names in this shell, or else the last one that a hook started on this machine. When two root threads share a run, both have a parent, so each agent needs a --from that says its thread too.")
         thread: Option<str>
     }
-    /// Add an entry to a board, and print its line in the file of its author once it is on the disk.
+    /// Add a claim, finding, warn, patch, done or question to a board, and print its line in the file of its author once it is on the disk.
     Post {
         @cli.Command(positional: true, help: "The path that init printed.")
         dir: str
@@ -250,12 +250,16 @@ priv fn format_entries(found: Entries) -> str {
     let text = ""
     for entry in found.entries { text.push(entry.to_text()) }
     for place in found.unreadable { text.push("line ${place.line} of ${place.writer} is not an entry\n") }
-    text.push("next: --since ${found.next_cursor}\n")
+    text.push("next: --since ${quote_word(found.next_cursor)}\n")
     text
 }
 
 priv fn format_patches(patches: [PatchFile]) -> str {
     let text = ""
-    for p in patches { text.push("${p.path} ${p.bytes} bytes ${p.modified}\n") }
+    let hidden: u64 = 0
+    for p in patches {
+        if is_line(p.path) { text.push("${quote_word(p.path)} ${p.bytes} bytes ${p.modified}\n") } else { hidden += 1 }
+    }
+    if hidden > 0 { text.push("$hidden more with a line break or control character in the name (names: --json)\n") }
     text
 }

@@ -167,3 +167,17 @@ test "read --for knows the other names of an agent of this machine" {
         assert !ask(["read", "$run", "--for", "sub:6"])?.contains("by id")
     }
 }
+
+test "a receipt whose cursor is refused counts as nothing seen, and the next read replaces it" {
+    provide { Fakes } {
+        let run = make_run()?
+        write_entry(run, "w1", "2026-01-01T00:00:00Z", "x")?
+        std.sys.Fs.make_dir_all("$run/.seen")?
+        for wrong in ["\"cursor\":\"a;id;:5\"", "\"cursor\":\"0\",\"skipped\":{\"count\":1,\"since\":\"a;id;:5\"}"] {
+            std.sys.write_text(find_marker("$run/.seen", "sub:1"), "{\"names\":[\"sub:1\"],\"ts\":\"2026-01-01T00:00:00Z\",$wrong}\n")?
+            assert ask(["status", "$run"])? == "active: 1\n    w1: no files claimed (nothing seen yet)\nmuted: none\npatches: 0\ndone: none\n"
+            let _ = ask(["read", "$run", "--for", "sub:1"])?
+            assert ask(["status", "$run"])?.contains("sub:1: no files claimed (seen 1970-01-01T00:00:00Z, 0 unread)")
+        }
+    }
+}

@@ -59,3 +59,9 @@ test "news cuts a long post between two characters and says how to read it whole
     assert lines[1].ends_with("\u{1f47a} ... (cut)") && lines[1].len() < MAX_POST_BYTES && lines[1].len() > MAX_POST_BYTES - 8
     assert lines[2] == "... whole posts (run: herd read /runs/r --since 0 --for me,jam_me)"
 }
+
+test "news quotes each word of its command that a shell would read more into" {
+    let text = format_news("/runs/it's;id", ["sub:$$(id)", "jam_me"], "a b:9", [make_post(0, .Finding, false, 2000)]).text
+    assert std.text.lines(text)[0].contains(r" '/runs/it'\''s;id'")
+    assert text.trim().ends_with(r"(run: herd read '/runs/it'\''s;id' --since 'a b:9' --for 'sub:$(id),jam_me')")
+}
