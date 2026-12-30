@@ -24,7 +24,7 @@ test("every manifest says herd 0.1.2", () => {
     assert.deepEqual([name, version], ["herd", "0.1.2"], file);
   }
   assert.equal(readJson("adapters/opencode/package.json").version, "0.1.2");
-  assert.match(readText("install.sh"), /^version=0\.1\.2$/m);
+  assert.match(readText("install.sh"), /^version=0\.1\.3$/m);
   assert.equal(run(BINARY, ["--version"]).stdout, "herd 0.1.2\n");
 });
 
@@ -66,6 +66,15 @@ for (const [adapter, events] of Object.entries(HOOKS)) {
       assert.match(two, /for all/);
       assert.doesNotMatch(two, /for one/);
       for (const agent of [undefined, "one", "two"]) assert.equal(getContext("PostToolUse", agent), "");
+    });
+
+    test("the result of a tool can be longer than a post", () => {
+      const { env } = makeHome();
+      const board = herd({ ...env, HERD_THREAD: "root-1" }, "init", "work");
+      herd(env, "post", board, "hello", "--from", "sub:one");
+      const { status, stdout, stderr } = runHook(adapter, env, { ...makeEvent("PostToolUse"), tool_response: "x".repeat(5_000_000) });
+      assert.deepEqual([status, stderr], [0, ""]);
+      assert.match(stdout, /sub:one finding: hello/);
     });
 
     test("without herd on PATH, every hook is silent", () => {

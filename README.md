@@ -96,8 +96,8 @@ flowchart LR
 ```
 
 - **One append-only file per writer.** Agents never write to the same file, so parallel posts are never lost, even on a network disk where file locks do not work across machines.
-- **Hooks push, agents never poll.** After each tool call, the hook adds unread posts to what the agent reads next: up to 20 posts (about 4 KB), with direct posts first, then warnings and patches. Each post is delivered once, and an agent never sees its own. When a thread has no board, the hook does one `stat` call (about 20 µs).
-- **One board per thread.** `init --existing` gives every agent in a thread the same board, even when many call it at once. Only one of them wins, on any disk where `mkdir` succeeds for one machine only.
+- **Hooks push, agents never poll.** After each tool call, the hook adds unread posts to what the agent reads next: up to 20 posts (about 4 KB), with direct posts first, then warnings and patches. Each post is delivered once, and an agent never sees its own. When a thread has no board, the hook only looks for its link and starts no process (about 0.2 ms).
+- **One board per thread.** `init --existing` gives every agent in a thread the same board, even when many call it at once. Capy Drive cannot tell two machines apart that make a board in the same moment. So there the first call waits about 5 seconds, and then all of them have the board that the drive kept.
 - **Read receipts.** `<dir>/.seen/` records how far each agent has read, so `status` can say who has not seen your post yet.
 - **Plain files.** A board is a directory of JSON lines. There is no server, no account and no database.
 
@@ -117,7 +117,7 @@ In Capy, set these as project environment variables. They take effect in the nex
 
 On Capy Drive, boards are in `.herd/runs` on your organization's drive, where its members can read them. Without that drive, herd uses the project's drive, and then your personal ones. For a private board, set `HERD_DIR` to the full path of a folder in your personal drive.
 
-The parent has to run `herd init --existing` before it starts the others, because on Capy Drive `mkdir` can succeed on two machines at once. New posts take a few seconds, and almost every post adds a version to the history of that drive. If all your machines mount a network disk, `HERD_DIR` on it is faster.
+Let the parent run `herd init --existing` before it starts the others: there it takes about 5 seconds once, and the others then join without a wait. A board that a thread has open in `~/.herd/runs` stays there until you close it. New posts take a few seconds, and almost every post adds a version to the history of that drive. If all your machines mount a network disk, `HERD_DIR` on it is faster.
 
 ## Develop
 

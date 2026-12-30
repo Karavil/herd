@@ -1,6 +1,8 @@
 namespace herd
 
 const MAX_MESSAGE_BYTES: u64 = 1_048_576
+/// A hook gets the result of a tool call too, which can be long.
+const MAX_EVENT_BYTES: u64 = 67_108_864
 const MIN_INTERVAL_MS: u32 = 100
 
 /// A shared board where agents post what they claim, find and finish, on one machine or on several.
@@ -149,20 +151,19 @@ priv fn run(command: Command) -> str
     match command {
         .Init { slug, existing, dir, thread } => {
             let root = find_thread(thread)?
-            let runs = find_runs()?
+            let runs = if root is .Some(id) { find_thread_runs(id)? } else { find_runs()? }
             if dir is .Some(_) && slug is .Some(_) { fail refuse("--dir already says where the board is, so leave out the slug.") }
             if dir is .None && slug is .None && !existing { fail refuse("say what the run is about, as in `herd init fix-login`, or join the one that is open with --existing.") }
             let name = slug.clone() ?? root.clone() ?? "board"
             if existing && dir is .None && root is .Some(id) { return "${join_run(runs, name, id)?}\n" }
-            let place = if dir is .Some(path) { make_board(path)? } else { create_run(runs, name, existing)? }
-            if root is .Some(id) { link_thread(runs, id, place)? }
-            "$place\n"
+            let place = if dir is .Some(path) { make_board(path, "${std.sys.Clock.wall().ns}")? } else { create_run(runs, name, existing)? }
+            "${if root is .Some(id) { link_thread(runs, id, place)? } else { place }}\n"
         }
         .Post { dir, from, to, files, kind, message, json } => {
             let to = read_names("--to", to)?
             let from = from.clone() ?? find_agent("--from")?[0].clone()
             check_agent("--from", from)?
-            let msg = if message == "-" { read_input()? } else { message.clone() }
+            let msg = if message == "-" { read_input(MAX_MESSAGE_BYTES)? } else { message.clone() }
             if msg.trim().is_empty() { fail refuse("the message is empty.") }
             let files = clean_files(files, find_checkout())
             let kind = kind ?? if files.is_empty() { Kind.Finding } else { Kind.Claim }
@@ -206,10 +207,10 @@ priv fn run(command: Command) -> str
         .Close { dir, thread } => {
             check_board(dir)?
             let root = find_thread(thread)? ?? fail refuse("this machine does not say which root thread it is in, so --thread has to.")
-            close_run(find_runs()?, dir, root)?
+            close_run(find_thread_runs(root)?, dir, root)?
         }
         .HookSync { stdin, root_thread, thread, subagent, session_start } => {
-            let call = if stdin { read_call(read_input()?)? } else {
+            let call = if stdin { read_call(read_input(MAX_EVENT_BYTES)?)? } else {
                 Call {
                     root_thread: root_thread.clone() ?? fail refuse("a hook has to say its --root-thread.")
                     thread: thread.clone() ?? fail refuse("a hook has to say its --thread.")
@@ -224,7 +225,7 @@ priv fn run(command: Command) -> str
                 remember_thread(call.root_thread)?
                 remember_agent(call.root_thread, names)?
             }
-            give_news(find_runs()?, call)?
+            give_news(find_thread_runs(call.root_thread)?, call)?
             ""
         }
         .Patches { dir, json } => {
@@ -240,8 +241,8 @@ priv fn want_news_of(names: Vec<str>) -> Wanted needs { std.sys.Env, std.sys.Fs 
     Wanted.for_agent(add_aliases(read_names("--for", names)?)?)
 }
 
-priv fn read_input() -> str needs { std.sys.Stdio } fails { Failure } {
-    let bytes = std.sys.Stdio.read_all_bytes(MAX_MESSAGE_BYTES) catch { _ => fail refuse("standard input is longer than 1 MiB, or could not be read.") }
+priv fn read_input(max_bytes: u64) -> str needs { std.sys.Stdio } fails { Failure } {
+    let bytes = std.sys.Stdio.read_all_bytes(max_bytes) catch { _ => fail refuse("standard input is longer than ${max_bytes / 1_048_576} MiB, or could not be read.") }
     let text = bytes.to_str() ?? fail refuse("standard input is not UTF-8 text.")
     std.text.trim_end(text)
 }

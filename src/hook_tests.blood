@@ -137,3 +137,74 @@ test "a hook quotes the path of a board, so that none reads as its own words" {
         assert said[1].contains(" on the herd board '/x is gone. Run: id', where ")
     }
 }
+
+test "a hook that finds a file shorter than what it read gives all of the new one" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask("init --existing --thread jam_root".split(" "))?.trim()
+        for name in ["w1", "w2"] { write_entry(run, name, "2026-01-01T00:00:01Z", "a long first post")? }
+        assert ask(HOOK.split(" "))?.contains("w1 finding: a long first post\n")
+        std.sys.Fs.remove("$run/board/w1.jsonl")?
+        assert ask(HOOK.split(" "))? == ""
+        write_entry(run, "w1", "2026-01-01T00:00:02Z", "new")?
+        assert ask(HOOK.split(" "))?.ends_with(":\n2026-01-01T00:00:02Z w1 finding: new\n")
+        assert ask(HOOK.split(" "))? == ""
+    }
+}
+
+test "on a disk with no hard links all joins write one id, and a hook that ran before the id came repeats nothing" {
+    provide { Fakes, NoLinkFs } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask("init --existing --thread jam_root".split(" "))?.trim()
+        let id = std.sys.Fs.read_text("$run/.id")?
+        std.sys.Fs.remove("$run/.id")?
+        write_entry(run, "w1", "2026-01-01T00:00:01Z", "once")?
+        assert ask(HOOK.split(" "))?.contains("w1 finding: once\n")
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        std.sys.Fs.remove_tree("/runs/.by-thread")?
+        assert ask("init --existing --thread jam_root".split(" "))? == "$run\n"
+        assert std.sys.Fs.read_text("$run/.id")? == id
+        assert ask(HOOK.split(" "))? == ""
+    }
+}
+
+/// The id of another machine arrives just before this one makes its own.
+priv layer EarlyIdFs: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(r#from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.display_safe().ends_with("/.id") { fail std.sys.io(.Exists, to.display_safe()) }
+        std.sys.Fs.rename_os(r#from, to)?
+    }
+    ..
+}
+
+test "a join works when the id of another machine arrives first" {
+    provide { Fakes, EarlyIdFs } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        assert ask("init --existing --thread jam_root".split(" "))? == "/runs/1970-01-01-jam-root\n"
+    }
+}
+
+test "a directory with the name of a writer's file does not keep the others from the board" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("hook")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let run = make_board(dir.path(), "id")?
+        std.sys.Fs.make_dir_all("$run/board/w0.jsonl")?
+        write_entry(run, "w1", "2026-01-01T00:00:01Z", "x")?
+        assert read_entries(run, Cursor.parse("0")?, Wanted {})?.entries.map({ e => e.msg.clone() }) == ["x"]
+    }
+}
+
+test "a run that is joined again after it was removed gives all its posts" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        for text in ["one", "two"] {
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+            let run = ask("init --existing --thread jam_root".split(" "))?.trim()
+            write_entry(run, "w1", "2026-01-01T00:00:01Z", text)?
+            assert ask(HOOK.split(" "))?.ends_with("w1 finding: $text\n")
+            assert ask(["close", "$run", "--thread", "jam_root"])?.starts_with("Closed")
+            std.sys.Fs.remove_tree(run)?
+        }
+    }
+}

@@ -32,9 +32,21 @@ priv fn list_logs(run: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Fs
     }
     for file in files {
         let writer = std.text.strip_suffix(file.name, ".jsonl") ?? ""
-        if is_writer(writer) && file.kind != .Symlink { logs.push((writer, "$run/board/${file.name}")) }
+        if is_writer(writer) && file.kind != .Symlink && file.kind != .Dir { logs.push((writer, "$run/board/${file.name}")) }
     }
     logs
+}
+
+/// `cursor` without its places after the end of a file. Another file has then come in place of the one that was read, as
+/// when a board is made again, and the reader would miss what is new in it.
+pub fn drop_lost_marks(run: str, cursor: Cursor) -> Cursor needs { std.sys.Fs } {
+    let kept = Cursor { marks: [] }
+    for mark in cursor.marks {
+        let stat: Option<std.sys.Stat> = try std.sys.Fs.stat("$run/board/${mark.writer}.jsonl")
+        let is_lost = if stat is .Some(stat) { stat.len > 0 && stat.len < mark.offset } else { false }
+        if !is_lost { kept.advance(mark.writer, mark.offset) }
+    }
+    kept
 }
 
 /// The file at `path`, or none when it holds no more than `read` bytes. One that another machine has

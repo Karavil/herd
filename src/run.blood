@@ -9,16 +9,23 @@ pub fn create_run(runs: str, name: str, existing: bool) -> str needs { std.sys.C
     if slug == "" { fail refuse("a run's name needs a letter or a digit.") }
     std.sys.Fs.make_dir_all(runs) catch { e => fail explain("make", e) }
     let today = std.time.format_rfc3339(std.sys.Clock.wall())[..10]
-    make_board(claim_directory(std.path.join(runs, "$today-$slug"), existing)?)?
+    let path = claim_directory(std.path.join(runs, "$today-$slug"), existing)?
+    // Where machines can each write an id for the run that they join at once, one text for all makes no conflict.
+    make_board(path, if existing && lacks_links(runs) { name_default_id(path) } else { "${std.sys.Clock.wall().ns}" })?
 }
 
-/// Makes `path` a board, or leaves it one, and gives its absolute path.
-pub fn make_board(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+/// The id that a run has before its own is there, and for good when it was joined on a disk with no hard links.
+priv fn name_default_id(run: str) -> str { std.path.file_name(run) ?? run }
+
+/// Makes `path` a board with this `id`, or leaves it one, and gives its absolute path.
+pub fn make_board(path: str, id: str) -> str needs { std.sys.Fs } fails { Failure } {
     try {
         std.sys.Fs.make_dir_all("$path/board")?
         std.sys.Fs.make_dir_all("$path/patches")?
-        // When two do this at once, the last id stays, and an agent that saw the other hears old news again.
-        if !std.sys.Fs.exists("$path/.id")? { std.sys.Fs.write_atomic("$path/.id", "${std.sys.Clock.wall().ns}")? }
+        if !std.sys.Fs.exists("$path/.id")? {
+            // Capy Drive can bring the id of another machine between these two.
+            std.sys.Fs.write_atomic("$path/.id", id) catch { e => if e.kind != .Exists { fail e } }
+        }
         std.sys.Fs.resolve(path)?
     } catch { e => fail explain("make", e) }
 }
@@ -26,7 +33,17 @@ pub fn make_board(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { 
 /// Tells `run` from one that was in the same place before it.
 pub fn identify_run(run: str) -> str needs { std.sys.Fs } {
     let id: Option<str> = try std.sys.Fs.read_text("$run/.id")
-    hash_text("$run\n${id ?? ""}")
+    hash_text("$run\n${id ?? name_default_id(run)}")
+}
+
+/// Where the run of `thread` is kept. One that is open in the home directory stays there when a Capy Drive appears,
+/// or when herd is updated from 0.1.1, which kept all runs there. src/plugin/runs.ts gives that answer too.
+pub fn find_thread_runs(thread: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Failure } {
+    let runs = find_runs()?
+    if std.sys.Env.var_non_empty("HERD_DIR") is .Some(_) || is_there(name_link(runs, thread))? { return runs }
+    let old = "${std.sys.Env.var_non_empty("HOME") ?? return runs}/.herd/runs"
+    let found: Option<Option<str>> = try find_run(old, thread)
+    if (found ?? .None) is .Some(run) && is_there("$run/board")? { old } else { runs }
 }
 
 /// Where runs are kept: in HERD_DIR, or else on Capy Drive, or else in the home directory.

@@ -1,13 +1,31 @@
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** The scopes of Capy Drive, from the one that the most agents share to the one that the fewest do. */
 const DRIVE_SCOPES = [/^org-/, /^project-(?!user-)/, /^project-user-/, /^user-/];
 const OWNER_WRITE = 0o200;
 
-/** Where herd keeps runs when HERD_DIR is not set. The herd program finds the same place, in src/drive.blood. */
-export const findRuns = (): string => findDriveRuns() || join(homedir(), ".herd/runs");
+/**
+ * Where herd keeps the runs of a root thread when HERD_DIR is not set. One that is open in the home directory stays
+ * there. The herd program finds the same place, in src/run.blood.
+ */
+export function findRuns(rootThreadId?: string): string {
+  const home = join(homedir(), ".herd/runs");
+  const drive = findDriveRuns();
+  if (drive === "") return home;
+  if (rootThreadId === undefined || existsSync(join(drive, ".by-thread", rootThreadId))) return drive;
+  return hasRun(home, rootThreadId) ? home : drive;
+}
+
+function hasRun(runs: string, rootThreadId: string): boolean {
+  try {
+    const run = readFileSync(join(runs, ".by-thread", rootThreadId), "utf8").trim();
+    return run !== "" && existsSync(join(resolve(runs, run), "board"));
+  } catch {
+    return false;
+  }
+}
 
 /** Empty on a machine that has no Capy Drive. */
 export function findDriveRuns(): string {

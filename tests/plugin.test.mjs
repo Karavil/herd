@@ -1,7 +1,7 @@
 // node --test tests/plugin.test.mjs
 // Runs the Capy plugin's hooks with the packed program, each agent with a home of its own. Needs linux x64.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -796,4 +796,65 @@ test("18. agents on machines of their own share the board on Capy Drive with no 
     assert.equal(dirname(run), runs);
     assert.match((await agent.useTool()).context, /^Herd board: .*\/org-a\/\.herd\/runs\/[^/]+\. You are parent on it\.\n$/);
   });
+  await t.test("the hooks follow the herd command to a drive that more agents share", async () => {
+    const { directory, addAgent } = makeDrive();
+    const agent = addAgent();
+    const drives = join(directory, "drive");
+    fs.renameSync(join(drives, "org-a"), join(drives, "project-a"));
+    await agent.start();
+    assert.equal(readHerdDir(agent), join(agent.home, ".capy/drive/project-a/.herd/runs"));
+    fs.mkdirSync(join(drives, "org-a"));
+    const run = (await agent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), join(drives, "org-a/.herd/runs"));
+    assert.match((await agent.useTool()).context, /^Herd board: .*\/org-a\/\.herd\/runs\/[^/]+\. You are parent on it\.\n$/);
+  });
+  await t.test("a board that is open in the home directory stays the board, also for a session that 0.1.1 saved", async () => {
+    const { runs, addAgent } = makeDrive();
+    const agent = addAgent(undefined, { isMounted: false });
+    await agent.start();
+    const session = join(agent.pluginDataDir, "threads", agent.ctx.threadId + ".json");
+    const { isFound, ...saved } = JSON.parse(fs.readFileSync(session, "utf8"));
+    fs.writeFileSync(session, JSON.stringify({ ...saved, program: join(agent.home, "gone"), herdDir: "" }));
+    const run = (await agent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), join(agent.home, ".herd/runs"));
+    assert.equal((await agent.type("herd post " + run + " --from sub:1 before")).stderr, "");
+    agent.mount();
+    assert.deepEqual(readPosts(await agent.useTool()), ["sub:1 finding: before"]);
+    for (const source of ["start", "compact"]) await agent.start(source);
+    assert.equal((await agent.type("herd init --existing")).stdout.trim(), run);
+    assert.equal((await agent.type("herd post " + run + " --from sub:1 after")).stderr, "");
+    assert.deepEqual(readPosts(await agent.useTool()), ["sub:1 finding: after"]);
+    assert.match((await agent.type("herd close " + run)).stdout, /^Closed the board/);
+    assert.equal(dirname((await agent.type("herd init --existing")).stdout.trim()), runs);
+  });
+  await t.test("a link in the home directory hides no board on the drive", async () => {
+    const { runs, addAgent } = makeDrive();
+    const agent = addAgent();
+    await agent.start();
+    const link = join(agent.home, ".herd/runs/.by-thread/jam_root");
+    fs.mkdirSync(dirname(link), { recursive: true });
+    fs.writeFileSync(link, "2026-01-01-removed\n");
+    const run = (await agent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), runs);
+    fs.mkdirSync(join(agent.home, ".herd/runs/2026-01-01-removed/board"), { recursive: true });
+    assert.equal((await agent.type("herd init --existing")).stdout.trim(), run);
+    assert.equal((await agent.type("herd post " + run + " --from sub:1 hello")).stderr, "");
+    assert.deepEqual(readPosts(await agent.useTool()), ["sub:1 finding: hello"]);
+  });
+});
+
+test("19. a post that a hook could not give in time comes with the next one", async () => {
+  const { parent, one, run } = await makeBoard();
+  await post(parent, run, "parent", "hello");
+  // The disk is slow to take the receipt, and the harness ends the hook.
+  fs.mkdirSync(join(run, ".seen"), { recursive: true });
+  const holder = spawn("flock", [join(run, ".seen/.lock"), "sh", "-c", "echo held; read line"], { stdio: ["pipe", "pipe", "inherit"] });
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  const call = ["hook-sync", "--root-thread", "jam_root", "--thread", one.ctx.threadId, "--subagent", "1"];
+  const { exitCode } = await spawnProgram(one.program, call, { env: { HOME: one.home, HERD_DIR: dirname(run) }, timeoutMs: 1000 });
+  assert.notEqual(exitCode, 0);
+  holder.stdin.end("\n");
+  await new Promise((resolve) => holder.once("close", resolve));
+  assert.deepEqual(readPosts(await one.useTool()), ["parent finding: hello"]);
+  assert.equal(await one.useTool(), undefined);
 });

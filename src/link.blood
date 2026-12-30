@@ -4,9 +4,13 @@ const MAX_WAITS: u64 = 50
 const WAIT: std.time.Duration = std.time.Duration { ns: 100_000_000 }
 const MAX_READS: u64 = 5
 const READ_WAIT: std.time.Duration = std.time.Duration { ns: 20_000_000 }
+/// Capy Drive can take some seconds to choose between the links that machines made at once. It has when the link stays
+/// the same for this many waits.
+const QUIET_WAITS: u64 = 50
+const MAX_SETTLE_WAITS: u64 = 200
 
 /// The file that leads from a thread to its run, where a hook in any agent of that thread finds it.
-priv fn name_link(runs: str, thread: str) -> str { "$runs/.by-thread/$thread" }
+pub fn name_link(runs: str, thread: str) -> str { "$runs/.by-thread/$thread" }
 
 /// What a link to the board at `place` holds. For one in `runs` that is its name and no path, because the
 /// machines that share the disk can have it at other places. For any other it is the absolute path.
@@ -17,17 +21,19 @@ priv fn name_run(runs: str, place: str) -> str needs { std.sys.Fs } fails { Fail
 /// The path of what a link holds.
 priv fn locate_run(runs: str, name: str) -> str { if name.starts_with("/") { name.clone() } else { "$runs/$name" } }
 
-/// Makes the board at `place` the run of `thread`, in the place of any other.
-pub fn link_thread(runs: str, thread: str, place: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+/// Makes the board at `place` the run of `thread`, in the place of any other, and gives the path of the run that the
+/// thread has then. That is another one when another machine made one at the same time and the disk kept that.
+pub fn link_thread(runs: str, thread: str, place: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     let name = name_run(runs, place)?
     check_run_name(name, place)?
     let _ = change_link(runs, thread) { _ => .Ok(.Some(name.clone())) }?
+    settle_run(runs, thread, place)?
 }
 
 /// The path of the run that `thread` has open. When it has none, it gets the run named `slug`, and agents
 /// that ask at the same time all get the same one.
 pub fn join_run(runs: str, slug: str, thread: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
-    if find_run(runs, thread)? is .Some(run) && open_board(run)? { return find_place(run)? }
+    if await_run(runs, thread)? is .Some(run) { return settle_run(runs, thread, run)? }
     let change = change_link(runs, thread) { linked => try {
         if linked is .Some(run) && open_board(locate_run(runs, run))? {
             linked.clone()
@@ -36,7 +42,62 @@ pub fn join_run(runs: str, slug: str, thread: str) -> str needs { std.sys.Clock,
             .Some(std.path.file_name(path) ?? path)
         }
     } }?
-    find_place(locate_run(runs, change.next ?? ""))?
+    settle_run(runs, thread, locate_run(runs, change.next ?? ""))?
+}
+
+/// The path of the run that `thread` has once the disk has chosen its link. A disk that has no hard links can also let
+/// two machines make one file each, and it keeps one of the two. `run` is what the link leads to now.
+priv fn settle_run(runs: str, thread: str, run: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if !is_new(name_link(runs, thread)) || !lacks_links(runs) { return find_place(run)? }
+    let last: Option<str> = .None
+    let quiet: u64 = 0
+    for _ in 0..MAX_SETTLE_WAITS {
+        let found: Option<Option<str>> = try find_run(runs, thread)
+        let next = found ?? .None
+        quiet = if next == last { quiet + 1 } else { 0 }
+        if quiet == QUIET_WAITS { break }
+        last = next
+        std.sys.Clock.sleep(WAIT)
+    }
+    find_place(if last is .Some(_) { await_run(runs, thread)? ?? run.clone() } else { run.clone() })?
+}
+
+/// Whether the file is so new that another machine can still have made one in its place.
+priv fn is_new(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let made = (stat ?? return false).modified.ns
+    std.sys.Clock.wall().ns - made < WAIT.ns * QUIET_WAITS.to_i64()
+}
+
+/// Whether the disk at `directory` has no hard links. Of the disks that machines share, those are the ones that let
+/// two machines make the same file.
+pub fn lacks_links(directory: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let probe = "$directory/.probe-${std.sys.Clock.wall().ns}"
+    let result = try {
+        std.sys.write_text(probe, "")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(probe), std.path.OsPath.from_str("$probe-link"))?
+    }
+    for path in [probe.clone(), "$probe-link"] {
+        let removed = try std.sys.Fs.remove(path)
+        if removed is .Err(_) { continue }
+    }
+    result is .Err(e) && is_no_link(e)
+}
+
+priv fn is_no_link(e: std.sys.IoError) -> bool {
+    e.kind == .NotPermitted || e.kind is .Other { code } && (code == std.os.ENOTSUP || code == std.os.EXDEV || code == std.os.ENOSYS)
+}
+
+/// The run that `thread` has open, once its board is there. A disk that machines share can bring the link before the
+/// board, and a board made in place of that one would part the agents. None when no board comes.
+priv fn await_run(runs: str, thread: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    for _ in 0..MAX_WAITS {
+        let found = find_run(runs, thread) catch { e => if e.error == .BadLink { return .None } else { fail e } }
+        let run = found ?? return .None
+        if open_board(run)? { return .Some(run) }
+        std.sys.Clock.sleep(WAIT)
+    }
+    .None
 }
 
 /// The run of `thread`, or none when it has none. A link that does not hold a run is refused.
@@ -69,10 +130,11 @@ priv struct Change { last: Option<str>, next: Option<str> }
 /// Gives `choose` the name of the run that `thread` has, and makes the one that it answers the run of that
 /// thread. None is no run.
 ///
-/// Only one caller at a time does this, on all machines: on a network disk a file lock can hold back the
-/// processes of one machine only, but only one machine can make a directory. The link is moved into that
-/// directory to be read, because a machine can still see an old one in its place. When a process dies here,
-/// the directory stays, with the link in it, and the next caller says how to put both right.
+/// Only one caller at a time does this: on a network disk a file lock can hold back the processes of one
+/// machine only, but only one machine can make a directory. Capy Drive can let two machines make it at once,
+/// which is why settle_run waits for the link that it keeps. The link is moved into that directory to be read,
+/// because a machine can still see an old one in its place. When a process dies here, the directory stays, with
+/// the link in it, and the next caller puts both right or says how.
 priv fn change_link(runs: str, thread: str, choose: |Option<str>| -> Result<Option<str>, Failure>) -> Change
     needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     let link = name_link(runs, thread)
@@ -85,12 +147,24 @@ priv fn change_link(runs: str, thread: str, choose: |Option<str>| -> Result<Opti
         let decided = choose(last)
         let next = decided?
         if next is .Some(run) {
-            std.sys.Fs.write_atomic("$turn/next", "$run\n") catch { e => fail explain("write", e) }
+            let made = "$turn/next-${name_owner() ?? "link"}"
+            std.sys.Fs.write_atomic(made, "$run\n") catch { e => fail explain("write", e) }
+            let tries: u64 = 0
             // Another run can be in the way and be closed before it is read. Then this one tries again.
-            while !publish_link("$turn/next", link)? {
+            while !publish_link(made, link)? {
                 if find_run(runs, thread)? is .Some(other) {
                     next = .Some(name_run(runs, other)?)
                     break
+                }
+                tries += 1
+                if tries < MAX_READS {
+                    std.sys.Clock.sleep(WAIT)
+                } else if lacks_links(runs) {
+                    // Capy Drive can refuse a new file for one that it does not show. No one here can read that link.
+                    std.sys.Fs.rename(made, link) catch { e => fail explain("write", e) }
+                    break
+                } else {
+                    fail Failure { error: .BadLink, message: "$link is in the way and cannot be read.", path: .Some(link.clone()) }
                 }
             }
         }
@@ -102,11 +176,20 @@ priv fn change_link(runs: str, thread: str, choose: |Option<str>| -> Result<Opti
 }
 
 priv fn take_turn(turn: str, link: str, held: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    // Known before the turn is made, so that a process killed in between leaves an unsigned turn as rarely as can be.
+    let owner = name_owner()
     for _ in 0..MAX_WAITS {
         let made = try std.sys.Fs.create_dir_mode(turn, 0o755)
         match made {
-            .Ok(_) => return
+            .Ok(_) => {
+                if owner is .Some(name) { let _ = sign_turn(turn, name) }
+                return
+            }
             .Err(e) => { if e.kind != .Exists { fail explain("make", e) } }
+        }
+        if claim_dead_turn(turn) {
+            restore_link(link, held)?
+            return
         }
         std.sys.Clock.sleep(WAIT)
     }
@@ -121,11 +204,65 @@ priv fn take_turn(turn: str, link: str, held: str) needs { std.sys.Clock, std.sy
     fail Failure { error: .BoardBusy, message: "another command has been changing the board of this thread for too long. If it died, $repair" }
 }
 
-/// Moves the link to `held` and gives the name in it, or none when there is no link.
+/// Leaves a directory in the turn that says which process has it, and says whether it could. It takes one step, where a
+/// file takes several. Without it, a turn whose process died waits for a person.
+priv fn sign_turn(turn: str, owner: str) -> bool needs { std.sys.Fs } {
+    let made = try std.sys.Fs.create_dir_mode("$turn/$owner", 0o755)
+    made is .Ok(_)
+}
+
+/// Whether the process that had the turn died on this machine, and this one has the turn now. Of the callers that see
+/// it, only one can put its own name in place of the dead one's.
+priv fn claim_dead_turn(turn: str) -> bool needs { std.sys.Fs } {
+    let machine = name_machine() ?? return false
+    let here = find_process() ?? return false
+    let files: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(turn)
+    for file in files ?? [] {
+        let process = std.text.strip_prefix(file.name, "$machine-") catch { std.NotFound { .. } => continue }
+        let is_alive: Option<bool> = try std.sys.Fs.exists("/proc/$process")
+        if is_alive != .Some(false) { continue }
+        let claimed = try std.sys.Fs.rename("$turn/${file.name}", "$turn/$machine-$here")
+        return claimed is .Ok(_)
+    }
+    false
+}
+
+/// Stands for this process among those of all machines. None where /proc does not say.
+priv fn name_owner() -> Option<str> needs { std.sys.Fs } { .Some("${name_machine() ?? return .None}-${find_process() ?? return .None}") }
+
+/// Stands for this boot and process namespace, in which each process has a number of its own. None where /proc does
+/// not say.
+priv fn name_machine() -> Option<str> needs { std.sys.Fs } {
+    let boot: Option<str> = try std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id")
+    let space: Option<str> = try std.sys.Fs.read_link("/proc/self/ns/pid")
+    .Some(hash_text("${boot ?? return .None}${space ?? return .None}"))
+}
+
+/// The number of this process.
+priv fn find_process() -> Option<str> needs { std.sys.Fs } {
+    let process: Option<str> = try std.sys.Fs.read_link("/proc/self")
+    process
+}
+
+/// Puts the link that a dead command held back, unless it had already made a whole one.
+priv fn restore_link(link: str, held: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if !is_there(held)? { return }
+    let made = read_whole(link) catch { e => if e.kind == .NotFound { [] } else { fail explain("read", e) } }
+    let name: Option<str> = try read_name(link, made)
+    if name is .None {
+        std.sys.Fs.remove(link) catch { e => if e.kind != .NotFound { fail explain("remove", e) } }
+        let _ = publish_link(held, link)?
+    }
+    std.sys.Fs.remove(held) catch { e => fail explain("remove", e) }
+}
+
+/// Moves the link to `held` and gives the name in it, or none when there is no link, or one that leads nowhere, such
+/// as one from a copy that died.
 priv fn take_link(link: str, held: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     std.sys.Fs.rename(link, held) catch { e => if e.kind == .NotFound { return .None } else { fail explain("move", e) } }
     let bytes = read_whole(held) catch { e => if e.kind == .NotFound { return .None } else { fail explain("read", e) } }
-    .Some(read_name(link, bytes)?)
+    let name: Option<str> = try read_name(link, bytes)
+    name
 }
 
 /// Makes `file` the link too, and says whether it did. It never replaces one. So when someone took this turn
@@ -135,8 +272,7 @@ priv fn publish_link(file: str, link: str) -> bool needs { std.sys.Fs } fails { 
     std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(link)) catch {
         e => {
             if e.kind == .Exists { return false }
-            let is_without = e.kind == .NotPermitted || e.kind is .Other { code } && (code == std.os.ENOTSUP || code == std.os.EXDEV || code == std.os.ENOSYS)
-            if !is_without { fail explain("write", e) }
+            if !is_no_link(e) { fail explain("write", e) }
             copy_link(file, link) catch { e => if e.kind == .Exists { return false } else { fail explain("write", e.with_path(link)) } }
         }
     }

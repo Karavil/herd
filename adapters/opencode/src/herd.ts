@@ -48,7 +48,7 @@ export function connectHerd(getParentID: (sessionID: string) => Promise<string |
     async getNews(sessionID: string): Promise<string> {
       try {
         const { root } = await getAgent(sessionID);
-        const runs = process.env.HERD_DIR || findRuns();
+        const runs = process.env.HERD_DIR || findRuns(root);
         return existsSync(join(runs, ".by-thread", root)) ? await sync(sessionID) : "";
       } catch {
         return "";

@@ -66,7 +66,7 @@ pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.
         let greeting = if call.is_session_start || is_first { greet(run, names[0], read_agents(call.root_thread).len() > 1) } else { "" }
         // 0.1.0 could save a writer that is now refused. Then the agent hears all of the board again.
         let last: Option<Cursor> = try Cursor.parse(saved ?? "0")
-        let cursor = last ?? Cursor { marks: [] }
+        let cursor = drop_lost_marks(run, last ?? Cursor { marks: [] })
         let since = cursor.to_text()
         if is_first { std.sys.Fs.write_atomic(state, since)? }
         if is_muted(run, names)? {
@@ -77,8 +77,10 @@ pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.
         let news = format_news(run, names, since, found.entries)
         std.sys.Stdio.write_out(call.frame("$greeting${news.text}"))?
         if found.next_cursor != since {
-            std.sys.Fs.write_atomic(state, found.next_cursor)?
+            // This can wait for a slow disk until the harness ends the hook and drops what it printed. So the cursor
+            // moves last, and the next hook says it again.
             let _ = record_seen(run, names, cursor, Cursor.parse(found.next_cursor)?, news.left_out)
+            std.sys.Fs.write_atomic(state, found.next_cursor)?
         }
     } catch {
         std.sys.IoError { kind, path } => fail explain("use", std.sys.IoError { kind, path })

@@ -4,7 +4,7 @@ import { nudgeAfterWork, nudgeAtStart, skipNudges } from "./nudge.ts";
 import { installProgram, isHerd, isSupported, linkCommand } from "./program.ts";
 import { isRepositoryWork, type ToolCall } from "./repository-work.ts";
 import { findDriveRuns } from "./runs.ts";
-import { hasBoard, readSession, saveSession, type Session } from "./session.ts";
+import { getHerdDir, hasBoard, readSession, saveSession, type Session } from "./session.ts";
 
 type Answer = { context: string } | undefined;
 
@@ -15,21 +15,21 @@ export async function startSession(source: "start" | "compact", ctx: Context): P
   if (session === undefined) return;
   await saveSession(ctx, session);
   if (session.program === "") return;
-  let context = await syncBoard(ctx, session, ["--session-start"]);
+  let context = await syncBoard(ctx, getHerdDir(session), session.program, ["--session-start"]);
   if (session.command !== "herd") context += `Run herd as ${session.command} here, because your shell does not find it by name.\n`;
-  if (hasBoard(session.herdDir, ctx.rootThreadId)) skipNudges(ctx);
+  if (hasBoard(getHerdDir(session), ctx.rootThreadId)) skipNudges(ctx);
   else if (source === "start") context += nudgeAtStart(ctx, session);
   return giveContext(context);
 }
 
 export async function finishToolCall(call: ToolCall, ctx: Context): Promise<Answer> {
   const session = readSession(ctx);
-  const herdDir = session?.herdDir ?? process.env.HERD_DIR ?? "";
+  const herdDir = session ? getHerdDir(session) : process.env.HERD_DIR ?? "";
   if (hasBoard(herdDir, ctx.rootThreadId)) {
     const program = isSupported() ? await installProgram(ctx) : session?.program;
     if (!program) return;
     skipNudges(ctx);
-    return giveContext(await syncBoard(ctx, { herdDir, program }, []));
+    return giveContext(await syncBoard(ctx, herdDir, program, []));
   }
   if (!session?.program || !isRepositoryWork(call, ctx.repoDir)) return;
   return giveContext(nudgeAfterWork(ctx, session));
@@ -42,17 +42,18 @@ async function openSession(ctx: Context): Promise<Session | undefined> {
     if (isSupported()) throw new Error("herd: bash -lc gave no answer, so HERD_DIR is not known");
     return;
   }
-  const herdDir = process.env.HERD_DIR || shell.herdDir || findDriveRuns();
+  const chosen = process.env.HERD_DIR || shell.herdDir;
+  const place = { herdDir: chosen || findDriveRuns(), isFound: !chosen };
   const nudgeMode = process.env.HERD_NUDGE_MODE || shell.nudgeMode;
   if (isSupported()) {
     const program = await installProgram(ctx);
-    return { herdDir, nudgeMode, program, command: await linkCommand(program, shell, ctx.exec) };
+    return { ...place, nudgeMode, program, command: await linkCommand(program, shell, ctx.exec) };
   }
-  return { herdDir, nudgeMode, program: (await isHerd(shell.herd, ctx.exec)) ? shell.herd : "", command: "herd" };
+  return { ...place, nudgeMode, program: (await isHerd(shell.herd, ctx.exec)) ? shell.herd : "", command: "herd" };
 }
 
 /** What the other agents have posted since the last call for this agent. The program keeps count. */
-async function syncBoard(ctx: Context, { herdDir, program }: Pick<Session, "herdDir" | "program">, flags: string[]): Promise<string> {
+async function syncBoard(ctx: Context, herdDir: string, program: string, flags: string[]): Promise<string> {
   const agent = ["--root-thread", ctx.rootThreadId, "--thread", ctx.threadId];
   if (ctx.subagentPath !== undefined) agent.push("--subagent", ctx.subagentPath);
   const env = { ...process.env, HERD_DIR: herdDir };
