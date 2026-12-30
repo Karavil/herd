@@ -1,6 +1,6 @@
 {
   "name": "opencode-herd",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Gives each OpenCode agent the posts of the other agents on its herd board.",
   "type": "module",
   "license": "MIT",

@@ -1,6 +1,6 @@
 {
   "name": "herd",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A shared board for parallel coding agents: each agent is told what the others have posted since its last tool call.",
   "extensions": {
     "ai.capy": {
