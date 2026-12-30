@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "command": "if command -v herd >/dev/null 2>&1; then herd hook-sync --stdin || exit 1; else cat >/dev/null; fi",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "command": "if command -v herd >/dev/null 2>&1; then herd hook-sync --stdin || exit 1; else cat >/dev/null; fi",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "command": "if command -v herd >/dev/null 2>&1; then herd hook-sync --stdin || exit 1; else cat >/dev/null; fi",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "command": "if command -v herd >/dev/null 2>&1; then herd hook-sync --stdin || exit 1; else cat >/dev/null; fi",
             "timeout": 10
           }
         ]

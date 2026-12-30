@@ -77,7 +77,7 @@ for (const [adapter, events] of Object.entries(HOOKS)) {
 
     test("when herd fails, the status is 1, because 2 would block the agent", () => {
       const { bin, env } = makeHome();
-      writeFileSync(join(bin, "herd"), "#!/bin/sh\nexit 2\n");
+      writeFileSync(join(bin, "herd"), "#!/bin/sh\ncat >/dev/null\nexit 2\n");
       for (const name of events) assert.equal(runHook(adapter, env, makeEvent(name)).status, 1);
     });
   });
