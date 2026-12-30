@@ -1,0 +1,35 @@
+namespace herd
+
+/// Where a slug stands between two bytes of the name it is made from.
+@derive(Copy, Eq, Hash, Show)
+pub enum Progress {
+    Empty
+    /// The slug ends in a letter or a digit.
+    Word
+    /// The same, but the name has since had something else, so a dash comes before the next word.
+    Gap
+}
+
+/// The lowercase kebab-case form of `name`: words of a-z and 0-9 with one dash between them, so it can
+/// never name another directory. A name with no such word gives an empty slug.
+pub fn to_slug(name: str) -> str {
+    let slug = ""
+    let progress: Progress = .Empty
+    for byte in std.bytes.of_str(name) {
+        let (next, added) = read_byte(progress, byte)
+        progress = next
+        slug.push(added)
+    }
+    slug
+}
+
+/// What one more byte of the name adds to the slug.
+pub fn read_byte(progress: Progress, byte: u8) -> (Progress, str) {
+    let is_upper = byte >= 'A' && byte <= 'Z'
+    let is_word = is_upper || byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9'
+    if !is_word { return (if progress == .Word { .Gap } else { progress }, "") }
+    let text = std.bytes.Bytes.new()
+    if progress == .Gap { text.push_byte('-') }
+    text.push_byte(if is_upper { byte + 32 } else { byte })
+    (.Word, text.to_str() ?? "")
+}

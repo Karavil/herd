@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test the packed program and the adapters
+        run: |
+          node --input-type=module -e '
+            import { brotliDecompressSync } from "node:zlib";
+            import { mkdirSync, writeFileSync } from "node:fs";
+            import { readProgram } from "./src/plugin/program.generated.ts";
+            mkdirSync("build", { recursive: true });
+            writeFileSync("build/herd-linux-x86_64", brotliDecompressSync(Buffer.from(readProgram(), "base64")), { mode: 0o755 });
+          '
+          node --test tests/*.test.mjs
+      - name: Install Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 musl-dev
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.26
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood lint .
+      - run: blood test .
+      - name: Test a build of this commit
+        run: node scripts/pack-plugin.ts && node --test tests/*.test.mjs

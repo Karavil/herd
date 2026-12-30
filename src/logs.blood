@@ -1,0 +1,61 @@
+namespace herd
+
+const ESTALE: i32 = 116
+const ESTALE_MACOS: i32 = 70
+const STALE_PAUSES_MS: [i64; 3] = [25, 50, 50]
+
+/// The logs of `run` that have grown past `since`.
+pub fn read_logs(run: str, since: Cursor) -> Vec<Log> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let logs: Vec<Log> = []
+    for (writer, path) in list_logs(run)? {
+        let text = retry_stale() { try read_past(path, since.get(writer)) } catch { e => fail explain("read", e) }
+        if text is .Some(text) { logs.push(Log { writer: writer.clone(), text }) }
+    }
+    logs
+}
+
+/// Refuses a directory that `init` did not make, so that a mistyped path makes no second board.
+pub fn check_board(run: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if !is_there("$run/board")? { fail Failure { error: .NoBoard, message: "there is no board at $run. `herd init <slug>` makes one and prints its path." } }
+}
+
+pub fn is_there(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    retry_stale() { try std.sys.Fs.exists(path) } catch { e => fail explain("open", e) }
+}
+
+/// The writers of `run`, each with the path of its file.
+priv fn list_logs(run: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let logs: Vec<(str, str)> = []
+    check_board(run)?
+    let files = retry_stale() { try std.sys.Fs.list("$run/board") } catch {
+        e => if e.kind == .NotFound { [] } else { fail explain("list", e) }
+    }
+    for file in files {
+        let writer = std.text.strip_suffix(file.name, ".jsonl") ?? ""
+        if is_writer(writer) && file.kind != .Symlink { logs.push((writer, "$run/board/${file.name}")) }
+    }
+    logs
+}
+
+/// The file at `path`, or none when it holds no more than `read` bytes. One that another machine has
+/// just made can be listed before it can be opened.
+priv fn read_past(path: str, read: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        if std.sys.Fs.stat(path)?.len <= read { return .None }
+        .Some(std.sys.Fs.read(path)?)
+    } catch { e => if e.kind == .NotFound { .None } else { fail e } }
+}
+
+/// Runs `f`, and again after a short pause while a network disk says that another machine has just changed
+/// the file.
+pub fn retry_stale<R>(f: || -> Result<R, std.sys.IoError>) -> R needs { std.sys.Clock } fails { std.sys.IoError } {
+    for pause in STALE_PAUSES_MS {
+        match f() {
+            .Ok(value) => return value
+            .Err(e) => { if !(e.kind is .Other { code } && (code == ESTALE || code == ESTALE_MACOS)) { fail e } }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: pause * 1_000_000 })
+    }
+    let last = f()
+    last?
+}

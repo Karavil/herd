@@ -1,0 +1,23 @@
+namespace herd
+
+/// Waits until `read_entries` finds an entry, and gives what it found. After `timeout_s` it gives up and
+/// says so, or never when that is 0. It checks the disk each time, because a machine can sleep in between.
+pub fn watch_entries(run: str, since: Cursor, wanted: Wanted, interval_ms: u32, timeout_s: u32) -> Entries
+    needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let started = std.sys.Clock.now()
+    let timeout = timeout_s.to_u64() * 1_000_000_000
+    loop {
+        let found = read_entries(run, since, wanted)?
+        if !found.entries.is_empty() { return found }
+        let pause = interval_ms.to_u64() * 1_000_000
+        if timeout > 0 {
+            let waited = std.sys.Clock.now() - started
+            if waited >= timeout {
+                found.timed_out = .Some(true)
+                return found
+            }
+            pause = std.num.min(pause, timeout - waited)
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: pause.to_i64() })
+    }
+}

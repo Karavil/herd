@@ -1,0 +1,96 @@
+namespace herd
+
+/// Entries of a board by time, and the cursor for the next read.
+@derive(std.Json)
+pub struct Entries {
+    entries: Vec<NumberedEntry>
+    next_cursor: str
+    /// Lines that hold no entry, such as one whose writer died.
+    @std.Json(omit_empty)
+    unreadable: Vec<Place>
+    /// Present, and true, when a watch gave up.
+    @std.Json(omit_empty)
+    timed_out: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct Place { writer: str, line: u64 }
+
+/// An entry, and its line in the file of its author.
+@derive(Eq, std.Json)
+pub struct NumberedEntry {
+    line: u64
+    ts: str
+    from: str
+    kind: Kind
+    msg: str
+    @std.Json(omit_empty)
+    to: Vec<str> = []
+    @std.Json(omit_empty)
+    files: Vec<str> = []
+}
+
+/// Which entries to give. An absent or empty field leaves none out.
+pub struct Wanted {
+    from: Option<str> = .None
+    not_from: Vec<str> = []
+    /// Names of one agent. An entry that is for others only is left out.
+    reader: Vec<str> = []
+    kinds: Vec<Kind> = []
+}
+
+/// What an agent with these names has to be told: what others post to all, or to it.
+pub fn Wanted.for_agent(names: Vec<str>) -> Wanted { Wanted { not_from: names.clone(), reader: names.clone() } }
+
+/// The entries after `since` that are wanted. The cursor also passes the others.
+pub fn read_entries(run: str, since: Cursor, wanted: Wanted) -> Entries
+    needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let page = read_page(read_logs(run, since)?, since)
+    let found = Entries { entries: [], next_cursor: page.next.to_text(), unreadable: [] }
+    for line in page.lines {
+        if std.bytes.trim_ascii(line.text).is_empty() { continue }
+        let .Some(entry) = read_line(line) else {
+            found.unreadable.push(Place { writer: line.writer.clone(), line: line.number })
+            continue
+        }
+        if wanted.admits(entry) { found.entries.push(move entry) }
+    }
+    found.entries.sort_by_key { e => (read_time(e.ts) ?? 0, e.from.clone(), e.line) }
+    found
+}
+
+priv fn read_line(line: Line) -> Option<NumberedEntry> {
+    let entry = std.json.decode_bytes<Entry>(line.text) catch { std.json.Bad { .. } => return .None }
+    if read_time(entry.ts) is .None { return .None }
+    let Entry { ts, from, kind, msg, to, files } = move entry
+    .Some(NumberedEntry { line: line.number, ts, from, kind, msg, to, files })
+}
+
+/// Nanoseconds since 1970. The text itself does not sort, because it can have a fraction or an offset.
+priv fn read_time(ts: str) -> Option<i64> {
+    let time = std.time.parse_rfc3339(ts) catch { std.Malformed { .. } => return .None }
+    .Some(time.ns)
+}
+
+pub fn Wanted.admits(wanted: Wanted, entry: NumberedEntry) -> bool {
+    if wanted.from is .Some(name) && entry.from != name { return false }
+    if wanted.not_from.contains(entry.from) { return false }
+    if !wanted.kinds.is_empty() && !wanted.kinds.contains(entry.kind) { return false }
+    if wanted.reader.is_empty() || entry.to.is_empty() { return true }
+    for name in wanted.reader { if entry.to.contains(name) { return true } }
+    false
+}
+
+/// The entry for a person or an agent to read. All lines after its first are indented, so none can pass for an entry.
+pub fn NumberedEntry.to_text(e: NumberedEntry) -> str {
+    let badge = if e.to.is_empty() { "" } else { "[DIRECT -> ${std.text.join(e.to, ", ")}] " }
+    let kind = std.text.trim_matches(std.json.encode(e.kind), "\"")
+    let files = if e.files.is_empty() { "" } else { "\nfiles: ${std.text.join(e.files, ", ")}" }
+    let text = "$badge${e.ts} ${e.from} $kind: ${e.msg}$files"
+    "${text.replace("\n", "\n    ")}\n"
+}
+
+/// The cursor after all that is in `run` now.
+pub fn find_board_end(run: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    read_entries(run, Cursor.parse("0")?, Wanted {})?.next_cursor
+}

@@ -1,0 +1,27 @@
+namespace herd
+
+/// The thread at the root of this agent's tree: the one named, or else the one that its shell or its machine
+/// says. None when nothing does.
+pub fn find_thread(named: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let said: Option<str> = try std.sys.Fs.read_text(find_thread_file())
+    let thread = (named ?? find_shell_thread() ?? said ?? "").trim()
+    if thread == "" && named is .None { return .None }
+    check_thread_id(thread)?
+    .Some(thread)
+}
+
+/// The thread whose session started last on this machine.
+pub fn find_thread_file() -> str needs { std.sys.Env } { "${find_state()}/thread" }
+
+/// Where hooks leave what the commands of this machine have to know. It is never on a disk that machines share.
+pub fn find_state() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("HOME") ?? "/"}/.herd/state" }
+
+/// Refuses an id that could name another directory.
+pub fn check_thread_id(id: str) fails { Failure } {
+    let is_safe = id != "" && id.len() <= MAX_NAME_BYTES
+    for byte in std.bytes.of_str(id) {
+        let is_letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z'
+        is_safe = is_safe && (is_letter || byte >= '0' && byte <= '9' || byte == '-' || byte == '_')
+    }
+    if !is_safe { fail refuse("a thread id has only letters, digits, - and _, and at most $MAX_NAME_BYTES of them, so '$id' is not one.") }
+}

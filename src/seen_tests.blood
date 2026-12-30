@@ -1,0 +1,169 @@
+namespace herd
+
+priv const HOOK_OF_5: str = "hook-sync --root-thread jam_root --thread jam_5 --subagent 5"
+
+/// The line of status about sub:5.
+priv fn find_line(run: str) -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    for line in std.text.lines(ask(["status", "$run"])?) { if line.contains("sub:5: ") { return line.trim() } }
+    "none"
+}
+
+test "a receipt never goes back in any order of reads, and changes only when there is something new" (seed: u64) {
+    verify.property(seed: seed, trials: 60) { mut t =>
+        provide { std.sys.MemFs, std.sys.Clock.Test } {
+            let furthest = Cursor.parse("0") catch { Failure { .. } => return false }
+            for step in 1u64..8 {
+                std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
+                let before: Option<Vec<u8>> = try std.sys.Fs.read("/r/.seen/sub%3A5")
+                let cursor = Cursor { marks: [] }
+                let is_new = false
+                for writer in ["a", "b", "c"] {
+                    let offset = t.pick(5)
+                    is_new = is_new || offset > furthest.get(writer)
+                    cursor.advance(writer, offset)
+                    furthest.advance(writer, offset)
+                }
+                if !record_seen("/r", ["sub:5", "jam_5"], Cursor { marks: [] }, cursor, 0) { return false }
+                let after: Option<Vec<u8>> = try std.sys.Fs.read("/r/.seen/sub%3A5")
+                if !is_new {
+                    if after != before { return false }
+                    continue
+                }
+                let receipts = list_receipts("/r") catch { Failure { .. } => return false }
+                if receipts.len() != 1 || receipts[0].0 != "sub:5" || receipts[0].1.ts != "1970-01-01T00:00:0${step}Z" { return false }
+                let seen = Cursor.parse(receipts[0].1.cursor) catch { Failure { .. } => return false }
+                for writer in ["a", "b", "c"] { if seen.get(writer) != furthest.get(writer) { return false } }
+            }
+            true
+        }
+    }
+}
+
+test "status says what an agent has seen, from the news that its hook gave, and what it has not" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        assert ask(HOOK_OF_5.split(" "))? != ""
+        assert find_line(run)? == "none"
+        let _ = ask(["post", "$run", "--from", "sub:5", "--files", "a.ts", "mine"])?
+        assert find_line(run)? == "sub:5: a.ts (nothing seen yet)"
+        let _ = ask(["post", "$run", "--from", "parent", "for all"])?
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+        assert ask(HOOK_OF_5.split(" "))? != ""
+        assert find_line(run)? == "sub:5: a.ts (seen 1970-01-01T00:00:05Z, 0 unread)"
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+        assert ask(HOOK_OF_5.split(" "))? == ""
+        for to in ["sub:5", "jam_5", "sub:6"] { let _ = ask(["post", "$run", "--from", "parent", "--to", "$to", "direct"])? }
+        let _ = ask(["post", "$run", "--from", "jam_5", "mine too"])?
+        assert find_line(run)? == "sub:5: a.ts (seen 1970-01-01T00:00:05Z, 2 unread)"
+        let _ = ask(["mute", "$run", "sub:5"])?
+        assert ask(HOOK_OF_5.split(" "))? == ""
+        assert find_line(run)?.ends_with("2 unread)")
+        let agents = std.json.Cursor.new(ask(["status", "$run", "--json"])?).field("agents")?
+        assert agents.index(1)?.field("agent")?.as_str()? == "sub:5"
+        assert agents.index(1)?.field("seen")?.field("unread")?.as_u64()? == 2
+        assert agents.index(1)?.field("seen")?.field("ts")?.as_str()? == "1970-01-01T00:00:05Z"
+        assert agents.index(0)?.get_field("seen")? is .None
+        std.sys.write_text("$run/.seen/sub%3A5", "torn")?
+        assert find_line(run)? == "sub:5: a.ts (nothing seen yet)"
+    }
+}
+
+test "read leaves a receipt for an agent that this machine can run, when nothing was left out" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        let _ = ask(["post", "$run", "--from", "parent", "x"])?
+        for command in ["read $run", "read $run --for sub:5 --kind warn", "read $run --for sub:5 --from parent"] { let _ = ask(command.split(" "))? }
+        assert !std.sys.Fs.exists("$run/.seen")?
+        let read = ask("read $run --for sub:5,jam_5".split(" "))?
+        assert read.contains("parent finding: x\n")
+        assert find_line(run)? == "sub:5: no files claimed (seen 1970-01-01T00:00:00Z, 0 unread)"
+        let _ = ask("hook-sync --session-start --root-thread jam_root --thread jam_root".split(" "))?
+        let _ = ask("read $run --for sub:6".split(" "))?
+        assert std.sys.Fs.list("$run/.seen")?.filter({ file => !file.name.starts_with(".") }).len() == 1
+        let _ = ask("read $run --for parent,jam_root".split(" "))?
+        assert std.sys.Fs.exists("$run/.seen/parent")?
+    }
+}
+
+test "news comes also when no receipt can be written" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        std.sys.write_text("$run/.seen", "")?
+        let _ = ask(["post", "$run", "--from", "parent", "x"])?
+        assert ask(HOOK_OF_5.split(" "))?.ends_with("parent finding: x\n")
+        assert ask(HOOK_OF_5.split(" "))? == ""
+    }
+}
+
+test "an agent that reads in several processes at once ends with one whole receipt" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("seen")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let run = dir.path()
+        let kept = std.tasks.par_map([1u64, 2, 3, 4, 5, 6, 7, 8]) { nth =>
+            let is_kept = true
+            for step in 1u64..=20 { is_kept = record_seen(run, ["sub:5"], Cursor { marks: [] }, Cursor { marks: [Mark { writer: "w$nth", offset: step }] }, 0) && is_kept }
+            is_kept
+        }
+        assert !kept.contains(false)
+        let receipts = list_receipts(run)?
+        assert receipts.len() == 1
+        let seen = Cursor.parse(receipts[0].1.cursor)?
+        for nth in 1u64..=8 { assert seen.get("w$nth") == 20 }
+    }
+}
+
+test "posts that a hook only counted stay unread until the agent reads from where they begin" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        let first = post_many(run, "w1", 25)
+        let news = ask(HOOK_OF_5.split(" "))?
+        assert first && news.contains("... +5 more posts (run: herd read ")
+        assert find_line(run)?.ends_with(", 5 unread)")
+        assert ask(HOOK_OF_5.split(" "))? == ""
+        let since = ask(["read", "$run"])?.split("--since ")[1].trim()
+        assert post_many(run, "w2", 21)
+        assert ask(HOOK_OF_5.split(" "))?.contains("... +1 more posts")
+        assert find_line(run)?.ends_with(", 6 unread)")
+        let _ = ask(["read", "$run", "--for", "sub:5,jam_5", "--since", "$since"])?
+        assert find_line(run)?.ends_with(", 6 unread)")
+        let command = std.text.strip_suffix(news.split("(run: herd ")[1], ")\n")?
+        assert std.text.lines(ask(command.split(" "))?).len() == 47
+        assert find_line(run)?.ends_with(", 0 unread)")
+    }
+}
+
+/// A terminal that is gone.
+priv layer NoOutput: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(.Other { code: 28 }, "stdout") }
+    ..
+}
+
+test "a read that could not be printed leaves no receipt" {
+    provide { Fakes, NoOutput } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = create_run("/runs", "r", false)?
+        assert post_many(run, "w1", 1)
+        std.sys.Env.Test.clear_args()
+        for word in ["read", "$run", "--for", "sub:5"] { std.sys.Env.Test.push_arg(word) }
+        assert respond() == 1
+        assert !std.sys.Fs.exists("$run/.seen")?
+    }
+}
+
+test "read --for knows the other names of an agent of this machine" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        let _ = ask("$HOOK_OF_5 --session-start".split(" "))?
+        let _ = ask(["post", "$run", "--from", "parent", "--to", "jam_5", "by id"])?
+        assert ask(["read", "$run", "--for", "sub:5"])?.starts_with("[DIRECT -> jam_5] ")
+        assert !ask(["read", "$run", "--for", "sub:6"])?.contains("by id")
+    }
+}

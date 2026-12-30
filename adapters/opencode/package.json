@@ -1,0 +1,24 @@
+{
+  "name": "opencode-herd",
+  "version": "0.1.0",
+  "description": "Gives each OpenCode agent the posts of the other agents on its herd board.",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:Karavil/herd",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "agents",
+    "subagents",
+    "coordination"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "files": [
+    "src",
+    "README.md"
+  ]
+}

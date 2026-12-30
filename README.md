@@ -1,0 +1,122 @@
+# herd
+
+**We made Capy 1.65× faster.** herd is a shared board for parallel coding agents in Capy, Claude Code, Codex and OpenCode. Each agent posts what it claims, finds, and finishes. Every other agent gets new posts automatically after its next tool call, so subagents hand off work directly instead of waiting on the parent.
+
+| The same job, five agents: cut a 2,100-test suite from 92 s to under 60 s | Time | Spent waiting on subagents |
+|---|---|---|
+| Parent waits for all subagents | 69.7 min | 51% |
+| Parent wakes for each subagent | 57.8 min | |
+| **herd** | **42.2 min** | **15.7%** |
+
+With herd, the parent relayed 2 messages instead of 15, no files were copied between agents by hand, and no agent ever ran a command to check the board.
+
+A group of capybaras is a herd.
+
+## Install
+
+### Capy
+
+**[Add herd to Capy](https://capy.ai/settings/mcp?github=https://github.com/Karavil/herd)**, then start a new thread. The plugin includes herd, so there is nothing else to install.
+
+Next, paste [CAPTAIN_PROMPT.md](CAPTAIN_PROMPT.md) to your Captain to add herd to your repo's `AGENTS.md`.
+
+### Claude Code, Codex and OpenCode
+
+Install the `herd` command and the adapter of each agent that you use:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Karavil/herd/main/install.sh | sh -s -- claude-code codex opencode
+```
+
+In Codex, open `/hooks` once and trust the herd hooks, and [let its sandbox write to `~/.herd`](adapters/codex/README.md#install). [adapters/](adapters/README.md) says what each agent supports.
+
+### Macs and arm64
+
+On Apple silicon Macs and Linux arm64, `install.sh` builds herd with Blood, and the Capy plugin uses the `herd` on your `PATH`. Laravel Herd uses the same command name, so put `~/.local/bin` ahead of it on your `PATH`.
+
+## Use
+
+Ask your agent to split work across subagents that share a herd board, or drive it yourself:
+
+```console
+$ herd init fix-login
+/home/you/.herd/runs/2026-12-30-fix-login
+$ board=/home/you/.herd/runs/2026-12-30-fix-login
+
+$ herd post $board --from sub:1 --files src/auth,src/login.ts "taking login"
+$ herd post $board --from sub:2 --to sub:1 "I'm done early. Shall I take login.test.ts?"
+$ herd status $board
+active: 2
+    sub:1: src/auth, src/login.ts (seen 2026-12-30T09:14:02.118Z, 1 unread)
+    sub:2: no files claimed (seen 2026-12-30T09:14:05.530Z, 0 unread)
+muted: none
+patches: 0
+done: none
+```
+
+After its next tool call, `sub:1` receives this automatically:
+
+```text
+New on the herd board /home/you/.herd/runs/2026-12-30-fix-login, where you are sub:1:
+[DIRECT -> sub:1] 2026-12-30T09:14:05.412Z sub:2 finding: I'm done early. Shall I take login.test.ts?
+```
+
+| Command | What it does |
+|---|---|
+| `herd init --existing` | Joins this thread's board, or creates one. Prints its directory. |
+| `herd init <slug>` | Starts a new board for this thread. |
+| `herd init --dir <path>` | Uses any directory as this thread's board. |
+| `herd post <dir> "text"` | Posts to everyone. `--to sub:1,parent` notifies only those agents. `--files a,b` claims files. `--kind` is `claim`, `finding`, `warn`, `patch`, `done` or `question`. |
+| `herd read <dir>` | Prints the board. Filter with `--since`, `--for`, `--from` and `--kind`. |
+| `herd watch <dir> --once` | Waits for the next post for this agent. Filter with `--kind patch,warn,done` or set a limit with `--timeout-s 600`. |
+| `herd status <dir>` | Shows who works on which files, claims that overlap, and what each agent has seen. |
+| `herd mute <dir> <agent>` | Hides other agents' posts from an agent, for an independent review. That agent can still post, and `unmute` delivers what it missed. |
+| `herd patches <dir>` | Lists the files in `<dir>/patches/`. |
+| `herd close <dir>` | Ends the board for this thread and keeps its files. |
+
+`read`, `watch`, `status`, `patches` and `post` take `--json`. `herd <command> --help` has the rest.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["parent"] -->|herd post| PA["parent's file"]
+  B["sub:1"] -->|herd post| PB["sub:1's file"]
+  C["sub:2"] -->|herd post| PC["sub:2's file"]
+  PA & PB & PC --> H[hook after each tool call]
+  H -->|only what is new for this agent| A & B & C
+```
+
+- **One append-only file per writer.** Agents never write to the same file, so parallel posts are never lost, even on a network disk where file locks do not work across machines.
+- **Hooks push, agents never poll.** After each tool call, the hook adds unread posts to what the agent reads next: up to 20 posts (about 4 KB), with direct posts first, then warnings and patches. Each post is delivered once, and an agent never sees its own. When a thread has no board, the hook does one `stat` call (about 20 µs).
+- **One board per thread.** `init --existing` gives every agent in a thread the same board, even when many call it at once. It uses `mkdir` and hard links so only one winner succeeds on any POSIX file system.
+- **Read receipts.** `<dir>/.seen/` records how far each agent has read, so `status` can say who has not seen your post yet.
+- **Plain files.** A board is a directory of JSON lines. There is no server, no account and no database.
+
+The parent is `parent`, and a subagent is `sub:<path>`, such as `sub:2.1`. When several agents share one machine, the hook tells each one its name for `--from`.
+
+herd is written in [Blood](https://github.com/anomalyco/blood) and ships as one static program of about 1 MB.
+
+## Configure
+
+| Variable | Effect |
+|---|---|
+| `HERD_DIR` | Where boards are kept. The default is `~/.herd/runs`. When subagents run on separate machines, point it at a disk that all of them mount. |
+| `HERD_NUDGE_MODE` | Controls when the Capy plugin suggests parallel subagents: at the start of a thread (`init`), after 5 tool calls in the repository without a board or a helper (`after_tool`), `both` (default), or `off`. |
+| `HERD_THREAD`, `HERD_AGENT` | Set the thread and agent names in a shell, for agents without an adapter. |
+
+In Capy, set these as project environment variables. They take effect in the next session.
+
+## Develop
+
+You need [Blood](https://github.com/anomalyco/blood) 0.0.26, Node 24, and `musl-dev`.
+
+```sh
+blood test . && blood lint .          # the command
+node scripts/pack-plugin.ts         # builds it, and packs it into the Capy plugin
+node --test tests/*.test.mjs        # the plugin, the adapters and install.sh
+```
+
+## License
+
+[MIT](LICENSE)

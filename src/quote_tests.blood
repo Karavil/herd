@@ -1,0 +1,7 @@
+namespace herd
+
+test "a word for a shell is quoted only when it has to be" {
+    for (text, word) in [("/a/b-c_1.d", "/a/b-c_1.d"), ("sub:2.1,jam_x", "sub:2.1,jam_x"), ("", "''"), ("a b", "'a b'"), ("it's", "'it'\\''s'"), ("$$HOME", "'$$HOME'"), ("a;b", "'a;b'"), ("~", "'~'")] {
+        assert quote_word(text) == word
+    }
+}

@@ -1,0 +1,45 @@
+namespace herd
+
+/// Time in which other agents post at the end of each nap: to another agent, a finding, for all, and to the parent.
+priv layer SwarmClock: std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+    fn sleep(d: std.time.Duration) {
+        std.sys.Clock.sleep(d)
+        let entry = match std.sys.Clock.now() / 500_000_000 {
+            1 => Entry { ts: "2026-01-01T00:00:00Z", from: "sub:1", kind: .Patch, msg: "not yours", to: ["sub:2"] }
+            2 => Entry { ts: "2026-01-01T00:00:00Z", from: "sub:1", kind: .Finding, msg: "not a patch" }
+            3 => Entry { ts: "2026-01-01T00:00:00Z", from: "parent", kind: .Patch, msg: "your own" }
+            4 => Entry { ts: "2026-01-01T00:00:00Z", from: "sub:2", kind: .Patch, msg: "yours", to: ["parent"] }
+            _ => return
+        }
+        let _ = try post("/runs/1970-01-01-r", entry)
+    }
+    ..
+}
+
+test "watch once wakes an agent for the first new post that is for it and of its kinds" {
+    provide { Fakes, SwarmClock } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        let _ = ask("hook-sync --session-start --root-thread jam_root --thread jam_root".split(" "))?
+        write_entry(run, "sub:3", "2026-01-01T00:00:00Z", "before")?
+        let woke = ask("watch $run --once --kind patch,warn,done --timeout-s 9".split(" "))?
+        assert std.sys.Clock.now() == 2_000_000_000
+        assert woke.starts_with("[DIRECT -> parent] 2026-01-01T00:00:00Z sub:2 patch: yours\nnext: --since ")
+        let words = woke.trim().split(" ")
+        assert ask(["read", "$run", "--since", "${words[words.len() - 1]}"])?.starts_with("next: ")
+    }
+}
+
+test "watch once starts at the end of the board, or at the cursor it is given, and gives one when it gives up" {
+    provide { Fakes } {
+        let run = make_run()?
+        assert ask("watch $run --once --for sub:1 --timeout-s 1".split(" "))? == "next: --since 0\n"
+        write_entry(run, "w1", "2026-01-01T00:00:00Z", "x")?
+        let next = "next: --since w1:${std.sys.Fs.stat("$run/board/w1.jsonl")?.len}\n"
+        let news = "2026-01-01T00:00:00Z w1 finding: x\n"
+        assert ask("watch $run --once --for sub:1 --since 0".split(" "))? == "$news$next"
+        assert ask("watch $run --once --for sub:1 --timeout-s 1".split(" "))? == next
+        assert ask("watch $run --once --for w1 --since 0 --timeout-s 1".split(" "))? == next
+        assert ask("watch $run --for sub:1".split(" "))? == "$news$next"
+    }
+}

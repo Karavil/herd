@@ -1,0 +1,11 @@
+namespace herd
+
+/// `text` as one word for a shell, as it is when it needs no quotes.
+pub fn quote_word(text: str) -> str {
+    let is_plain = text != ""
+    for byte in std.bytes.of_str(text) {
+        let is_letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9'
+        is_plain = is_plain && (is_letter || std.bytes.of_str("/._-:,@%+=").contains(byte))
+    }
+    if is_plain { text.clone() } else { "'${text.replace("'", "'\\''")}'" }
+}

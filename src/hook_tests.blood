@@ -1,0 +1,116 @@
+namespace herd
+
+const HOOK: str = "hook-sync --root-thread jam_root --thread jam_me"
+
+test "a hook gives each entry of the others once, whoever wrote it" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        assert ask(HOOK.split(" "))? == ""
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        assert ask(HOOK.split(" "))? == "Herd board: $run. You are parent on it.\n"
+        assert ask(HOOK.split(" "))? == ""
+        write_entry(run, "w1", "2026-01-01T00:00:01Z", "first")?
+        write_entry(run, "w2", "2026-01-01T00:00:02Z", "second")?
+        let news = ask(HOOK.split(" "))?
+        assert news.ends_with(":\n2026-01-01T00:00:01Z w1 finding: first\n2026-01-01T00:00:02Z w2 finding: second\n")
+        assert ask(HOOK.split(" "))? == ""
+        write_entry(run, "w1", "2026-01-01T00:00:00Z", "third")?
+        write_entry(run, "jam_me", "2026-01-01T00:00:03Z", "own")?
+        write_entry(run, "sub:2.1", "2026-01-01T00:00:03Z", "fourth")?
+        write_entry(run, "jam_sub", "2026-01-01T00:00:03Z", "fifth")?
+        let subagent = "hook-sync --root-thread jam_root --thread jam_sub --subagent 2.1".split(" ")
+        assert ask(HOOK.split(" "))?.ends_with(":\n2026-01-01T00:00:00Z w1 finding: third\n2026-01-01T00:00:03Z jam_sub finding: fifth\n2026-01-01T00:00:03Z sub:2.1 finding: fourth\n")
+        assert ask(subagent)?.ends_with(" w2 finding: second\n2026-01-01T00:00:03Z jam_me finding: own\n")
+        assert ask(HOOK.split(" "))? == ""
+        let other = ask("hook-sync --root-thread jam_root --thread jam_new".split(" "))?
+        assert std.text.lines(other).len() == 8
+        let _ = ask(["init", "next", "--thread", "jam_root"])?
+        write_entry("/runs/1970-01-01-next", "w1", "2026-01-01T00:00:01Z", "x")?
+        assert ask(HOOK.split(" "))?.ends_with(":\n2026-01-01T00:00:01Z w1 finding: x\n")
+        let _ = ask(["close", "/runs/1970-01-01-next", "--thread", "jam_root"])?
+        assert ask(["init", "r", "--existing", "--thread", "jam_root"])? == "$run\n"
+        assert ask(HOOK.split(" "))? == ""
+    }
+}
+
+test "the start of a session tells commands their root thread" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.Env.Test.set("HOME", "/home/me")
+        assert ask("$HOOK --session-start".split(" "))? == ""
+        assert std.sys.Fs.read_text("/home/me/.herd/state/thread")? == "jam_root\n"
+        let _ = ask(["init", "r"])?
+        let greeting = "Herd board: /runs/1970-01-01-r. You are parent on it.\n"
+        for _ in 0..2 { assert ask("$HOOK --session-start".split(" "))? == greeting }
+        assert ask(HOOK.split(" "))? == ""
+        let _ = ask("hook-sync --session-start --root-thread jam_root --thread jam_1 --subagent 1".split(" "))?
+        assert ask("$HOOK --session-start".split(" "))? == "Herd board: /runs/1970-01-01-r. You are parent on it. Post with: herd post /runs/1970-01-01-r --from parent <message>\n"
+        write_entry("/runs/1970-01-01-r", "w1", "2026-01-01T00:00:01Z", "x")?
+        assert ask("$HOOK --session-start".split(" "))? == "Herd board: /runs/1970-01-01-r. You are parent on it. Post with: herd post /runs/1970-01-01-r --from parent <message>\nNew on the herd board /runs/1970-01-01-r, where you are parent:\n2026-01-01T00:00:01Z w1 finding: x\n"
+    }
+}
+
+test "a hook refuses a link that holds no run, and an id that is a path" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.Fs.make_dir_all("/runs/.by-thread")?
+        std.sys.Fs.make_dir_all("/secret/board")?
+        write_entry("/secret", "w1", "2026-01-01T00:00:01Z", "x")?
+        for link in ["/", "/secret/", "/a/../secret", "../secret", "..", ".by-thread", "a\nb", ""] {
+            std.sys.write_text("/runs/.by-thread/jam_root", link)?
+            assert ask(HOOK.split(" "))? == "1 bad_link"
+        }
+        for line in ["hook-sync --root-thread ../x --thread a", "hook-sync --root-thread a --thread ../x", "hook-sync --root-thread a --thread b --subagent 1,2", "hook-sync --thread a", "hook-sync --root-thread a"] {
+            assert ask(line.split(" "))? == "2 invalid_arguments"
+        }
+    }
+}
+
+/// What a hook answers to `event`, as Claude Code and Codex give it.
+priv fn answer(event: str) -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    std.sys.Stdio.Capture.feed_text(event)
+    ask(["hook-sync", "--stdin"])?
+}
+
+test "a hook takes the event of another harness from standard input, and answers in its JSON" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        assert answer("{\"session_id\":\"s-1\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}")? == ""
+        assert ask(["init", "--existing"])? == "/runs/1970-01-01-s-1\n"
+        let subagent = "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s-1\",\"agent_id\":\"a1\",\"tool_input\":{\"command\":\"x\"}}"
+        let asked = answer(subagent)?
+        assert asked == "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"Herd board: /runs/1970-01-01-s-1. You are sub:a1 on it. Post with: herd post /runs/1970-01-01-s-1 --from sub:a1 <message>\\n\"}}\n"
+        assert answer(subagent)? == ""
+        assert ask(["post", "/runs/1970-01-01-s-1", "x"])? == "2 invalid_arguments"
+        assert ask(["post", "/runs/1970-01-01-s-1", "--from", "parent", "x"])? == "1\n"
+        assert answer(subagent)?.contains("parent finding: x\\n\"}}\n")
+        assert answer("{\"session_id\":\"s-1\"}")? == "2 invalid_arguments"
+        assert answer("{\"session_id\":\"../s\",\"hook_event_name\":\"PostToolUse\"}")? == "2 invalid_arguments"
+    }
+}
+
+test "a hook says nothing when the board of its thread is gone" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let _ = ask(["init", "r", "--thread", "jam_root"])?
+        std.sys.Fs.remove_tree("/runs/1970-01-01-r")?
+        assert ask("$HOOK --session-start".split(" "))? == ""
+    }
+}
+
+test "a board that is made again in the place of another gives all its posts" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        for round in 0u64..2 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+            assert ask("init --dir /b --thread jam_root".split(" "))? == "/b\n"
+            write_entry("/b", "w1", "2026-01-01T00:00:01Z", "$round")?
+            assert ask(HOOK.split(" "))?.ends_with("w1 finding: $round\n")
+            assert ask("init --dir /b --thread jam_root".split(" "))? == "/b\n"
+            assert ask(HOOK.split(" "))? == ""
+            std.sys.Fs.remove_tree("/b")?
+        }
+    }
+}

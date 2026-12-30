@@ -1,0 +1,61 @@
+namespace herd
+
+const LOWER: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+const UPPER: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+/// A slug as it grows by one byte of any name at a time.
+@derive(Copy, Eq, Hash, Show)
+priv struct Growth { progress: Progress, has_word: bool, has_gap: bool, is_right: bool }
+
+@derive(Copy)
+priv struct SlugModel { forgets_gap: bool }
+
+impl verify.Model<Growth, u8> for SlugModel {
+    fn init(_m: Self, mut out: Vec<Growth>) {
+        out.push(Growth { progress: .Empty, has_word: false, has_gap: false, is_right: true })
+    }
+    fn actions(_m: Self, _s: Growth, mut out: Vec<u8>) { for byte in 0u8..=255 { out.push(byte) } }
+    fn step(m: Self, s: Growth, byte: u8) -> Option<Growth> {
+        let (progress, added) = read_byte(if m.forgets_gap && s.progress == .Gap { .Word } else { s.progress }, byte)
+        let letter = find_letter(byte)
+        let wanted = if letter != "" && s.has_word && s.has_gap { "-$letter" } else { letter.clone() }
+        .Some(Growth {
+            progress
+            has_word: s.has_word || letter != ""
+            has_gap: letter == ""
+            is_right: s.is_right && added == wanted
+        })
+    }
+    fn check(_m: Self, s: Growth, mut broken: Vec<verify.FailureId>) {
+        if !s.is_right { broken.push(.invariant("every word, with one dash between two", .Custom("wrong_slug"))) }
+    }
+}
+
+/// What `byte` is in a slug, or nothing.
+priv fn find_letter(byte: u8) -> str {
+    for i in 0..LOWER.len() {
+        if LOWER.byte(i) == byte || i < UPPER.len() && UPPER.byte(i) == byte { return LOWER[i..i + 1] }
+    }
+    ""
+}
+
+test "a name of any length gives its words of a-z and 0-9 with one dash between two" {
+    verify.spec<SlugModel, Growth, u8>(SlugModel { forgets_gap: false }).explore(.{})
+    let joined = verify.spec<SlugModel, Growth, u8>(SlugModel { forgets_gap: true }).try_explore(.{}).verdict
+    verify.breaks("forgets_gap", joined, op: .Some("every word, with one dash between two")).assert_caught()
+}
+
+test "a slug keeps the words of its name" {
+    for (name, slug) in [
+        ("fix-login", "fix-login")
+        ("  Fix the LOGIN!! ", "fix-the-login")
+        ("../../etc/passwd", "etc-passwd")
+        ("sub:2.1", "sub-2-1")
+        ("caf\u{e9} 2", "caf-2")
+        ("..", "")
+        ("", "")
+    ] {
+        std.test.assert_eq(name, to_slug(name), slug)
+        std.test.assert_eq(slug, to_slug(slug), slug)
+    }
+}

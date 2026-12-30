@@ -1,0 +1,138 @@
+namespace herd
+
+/// Two writers, each with a file of its own, that post or die in the middle of a line, and a reader on
+/// another machine that sees an older end of either file.
+@derive(Eq, Hash, Show)
+priv struct Swarm {
+    files: Vec<Vec<u8>>
+    /// What the reader was given from each file.
+    seen: Vec<Vec<u8>>
+    cursor: Cursor
+    events: u8
+    broken: Broken
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Broken { Nothing, PostHasNoLine, LineHasWrongNumber, PageIsNotNew }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Event {
+    Post { writer: u64 }
+    Die { writer: u64 }
+    /// The last bytes of each file are not there yet.
+    Read { hidden_a: u64, hidden_b: u64 }
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, JoinsTornLine, StandsStill, GoesBack, MixesFiles }
+
+@derive(Copy)
+priv struct SwarmModel { bug: Bug }
+
+const EVENTS: u8 = 6
+const NAMES: [str; 2] = ["a", "b"]
+
+impl verify.Model<Swarm, Event> for SwarmModel {
+    fn init(_m: Self, mut out: Vec<Swarm>) {
+        out.push(Swarm { files: [[], []], seen: [[], []], cursor: Cursor { marks: [] }, events: 0, broken: .Nothing })
+    }
+    fn actions(_m: Self, s: Swarm, mut out: Vec<Event>) {
+        if s.events == EVENTS { return }
+        for writer in 0u64..2 {
+            out.push(.Post { writer })
+            out.push(.Die { writer })
+        }
+        for hidden in 0u64..3 {
+            out.push(.Read { hidden_a: hidden, hidden_b: 0 })
+            out.push(.Read { hidden_a: 0, hidden_b: hidden })
+        }
+    }
+    fn step(m: Self, s: Swarm, event: Event) -> Option<Swarm> {
+        let next = s.clone()
+        next.events += 1
+        match event {
+            .Post { writer } => {
+                let line = "p${s.events}"
+                let added = if m.bug == .JoinsTornLine { "$line\n" } else { frame_line(s.files[writer], line) }
+                let number = count_lines(s.files[writer]) + count_lines(added)
+                next.files[writer].push_str(added)
+                if nth_line(next.files[writer], number) != line { next.broken = .PostHasNoLine }
+            }
+            .Die { writer } => next.files[writer].push_str("x")
+            .Read { hidden_a, hidden_b } => {
+                let logs: Vec<Log> = []
+                for (i, hidden) in [(0u64, hidden_a), (1u64, hidden_b)] {
+                    let file = s.files[i]
+                    let name = if m.bug == .MixesFiles { "a" } else { NAMES[i] }
+                    logs.push(Log { writer: name, text: file[..file.len().saturating_sub(hidden)].to_vec() })
+                }
+                let page = read_page(logs, s.cursor)
+                for line in page.lines {
+                    let i: u64 = if line.writer == "a" { 0 } else { 1 }
+                    let text = line.text.to_str() ?? ""
+                    if nth_line(s.files[i], line.number) != text { next.broken = .LineHasWrongNumber }
+                    next.seen[i].push_str("$text\n")
+                }
+                next.cursor = match m.bug {
+                    .StandsStill => s.cursor.clone()
+                    .GoesBack => read_page(logs, Cursor { marks: [] }).next
+                    _ => page.next
+                }
+                for (i, log) in [(0u64, logs[0].text.clone()), (1u64, logs[1].text.clone())] {
+                    // Everything whole that this read could see has been given, and nothing twice.
+                    let whole = find_end(log)
+                    let end = if whole > s.seen[i].len() { whole } else { s.seen[i].len() }
+                    if next.seen[i].view_of() != s.files[i][..std.num.min(end, s.files[i].len())] { next.broken = .PageIsNotNew }
+                }
+            }
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: Swarm, mut broken: Vec<verify.FailureId>) {
+        match s.broken {
+            .Nothing => ()
+            .PostHasNoLine => broken.push(.invariant("a post is alone on the line it was told", .Custom("post")))
+            .LineHasWrongNumber => broken.push(.invariant("a line keeps its writer and number", .Custom("number")))
+            .PageIsNotNew => broken.push(.invariant("each page is all that is new and whole", .Custom("page")))
+        }
+        for i in 0u64..2 {
+            if s.cursor.get(NAMES[i]) != s.seen[i].len() { broken.push(.invariant("each page is all that is new and whole", .Custom("cursor"))) }
+        }
+    }
+}
+
+priv fn nth_line(file: [u8], number: u64) -> str {
+    let lines = (file.to_vec().to_str() ?? "").split("\n")
+    if number == 0 || number > lines.len() { return "" }
+    lines[number - 1].clone()
+}
+
+/// Where the last whole line of `file` ends.
+priv fn find_end(file: [u8]) -> u64 {
+    let end = file.len()
+    while end > 0 && file[end - 1] != '\n' { end -= 1 }
+    end
+}
+
+priv fn find_failure(bug: Bug) -> verify.Proof<Event> {
+    verify.spec<SwarmModel, Swarm, Event>(SwarmModel { bug }).try_explore(.{}).verdict
+}
+
+@timeout(ms: 120_000)
+test "in every order of posts, deaths and late reads, two writers keep their lines and pages miss and repeat nothing" {
+    verify.spec<SwarmModel, Swarm, Event>(SwarmModel { bug: .None }).explore(.{})
+    verify.breaks("joins_torn_line", find_failure(.JoinsTornLine), op: .Some("a post is alone on the line it was told")).assert_caught()
+    verify.breaks("stands_still", find_failure(.StandsStill), .{}).assert_caught()
+    verify.breaks("goes_back", find_failure(.GoesBack), .{}).assert_caught()
+    verify.breaks("mixes_files", find_failure(.MixesFiles), .{}).assert_caught()
+}
+
+test "a cursor comes back from its text, and nothing else is one" {
+    for text in ["0", "w1:812", "w1:812,sub-2-1:9", "board.jsonl:3,a:1"] { assert Cursor.parse(text)?.to_text() == text }
+    assert Cursor.parse("")?.to_text() == "0"
+    assert Cursor.parse("a:5,a:9,a:2")?.to_text() == "a:9"
+    for wrong in ["7", "a", "a:", "a:x", ":1", "../a:1", "a:b:1", "a:1,", "a:-1", "a:99999999999999999999"] {
+        let refused: Option<Cursor> = try Cursor.parse(wrong)
+        assert refused is .None
+    }
+}

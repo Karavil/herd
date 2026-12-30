@@ -1,0 +1,18 @@
+{
+  "name": "herd",
+  "displayName": "Herd",
+  "version": "0.1.0",
+  "description": "Gives each agent the posts of the other agents on its herd board.",
+  "author": {
+    "name": "Alp Karavil"
+  },
+  "homepage": "https://github.com/Karavil/herd",
+  "repository": "https://github.com/Karavil/herd",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "subagents",
+    "coordination",
+    "blackboard"
+  ]
+}

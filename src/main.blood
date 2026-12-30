@@ -1,0 +1,261 @@
+namespace herd
+
+const MAX_MESSAGE_BYTES: u64 = 1_048_576
+const MIN_INTERVAL_MS: u32 = 100
+
+/// A shared board where agents post what they claim, find and finish, on one machine or on several.
+@derive(cli.Command)
+@cli.Command(name: "herd", version: "herd 0.1.0", after_help: "Runs are kept in ~/.herd/runs, or in HERD_DIR, and are never deleted. For agents on several machines, HERD_DIR has to be on a disk that they share. The agent at the root of a thread is parent and a subagent is sub:<path>. Hooks tell the machine which agents it runs, and HERD_THREAD and HERD_AGENT say it for one shell. Each agent posts to a file of its own, so no two machines may use one --from. An error is one line of JSON on standard error.")
+pub enum Command {
+    /// Make the directory of a run, with board/ and patches/ in it, and print its path.
+    Init {
+        @cli.Command(positional: true, help: "What the run is about. It becomes YYYY-MM-DD-<slug>. With --existing it can be left out, and is then the thread's id.")
+        slug: Option<str>
+        @cli.Command(help: "Join the run that the thread has open, whatever its name and day, or else today's run of this name. Make one only when there is neither.")
+        existing: bool
+        @cli.Command(help: "Make this directory the board, unless it is one, and the run of the thread in the place of any other. It takes no slug. Each machine has to do this for itself, unless HERD_DIR is shared.")
+        dir: Option<str>
+        @cli.Command(help: "The root thread whose agents share the run. Without it, the one that HERD_THREAD, Codex or Claude Code names in this shell, or else the last one that a hook started on this machine. When two root threads share a run, both have a parent, so each agent needs a --from that says its thread too.")
+        thread: Option<str>
+    }
+    /// Add an entry to a board, and print its line in the file of its author once it is on the disk.
+    Post {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "Who posts: a name that no other agent uses. Without it, the agent that HERD_AGENT names, or the only one that this machine runs.")
+        from: Option<str>
+        @cli.Command(delimiter: ",", help: "Tell only these agents, such as sub:1,parent. Everyone can still read it.")
+        to: Vec<str>
+        @cli.Command(delimiter: ",", alias: "file", help: "The files that a claim is for, from the top of the repo. They replace those of your last claim.")
+        files: Vec<str>
+        @cli.Command(help: "What the entry tells the others. Without it, claim when there are --files, and else finding.")
+        kind: Option<Kind>
+        @cli.Command(positional: true, help: "The text, in quotes, or - to read it from standard input.")
+        message: str
+        @cli.Command(help: "Print JSON.")
+        json: bool
+    }
+    /// Print the entries of a board by time, and the cursor that reads only what is new after them.
+    Read {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "The cursor that read printed, to leave out what it read.", default: "0")
+        since: str
+        @cli.Command(help: "Only what this agent posted.")
+        from: Option<str>
+        @cli.Command(long: "for", delimiter: ",", help: "Only what others posted to all or to this agent, by any of the names it has. Without it, everything. Unless --from or --kind leaves some out, status then shows it as seen.")
+        reader: Vec<str>
+        @cli.Command(delimiter: ",", help: "Only entries of these kinds.")
+        kind: Vec<Kind>
+        @cli.Command(help: "Print JSON.")
+        json: bool
+    }
+    /// Wait for an entry, and print what came as read does. A wait that times out prints no entry.
+    Watch {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "Wake one agent for its next news: start at the end of the board unless --since is there, and take --for from this machine.")
+        once: bool
+        @cli.Command(help: "The cursor that read printed, to leave out what it read. Without it, the start of the board, or its end with --once.")
+        since: Option<str>
+        @cli.Command(long: "for", delimiter: ",", help: "Wake only for what others post to all or to this agent, by any of the names it has.")
+        reader: Vec<str>
+        @cli.Command(delimiter: ",", help: "Wake only for entries of these kinds.")
+        kind: Vec<Kind>
+        @cli.Command(help: "Do not wake for what this agent posted.")
+        exclude_from: Option<str>
+        @cli.Command(help: "The time between two looks at the board, at least 100.", default: "500")
+        interval_ms: u32
+        @cli.Command(help: "Give up after this many seconds. 0 never does.", default: "0")
+        timeout_s: u32
+        @cli.Command(help: "Print JSON.")
+        json: bool
+    }
+    /// Say who is at work, on which files, and what each has seen, and warn when two agents claim the same files.
+    Status {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "Print JSON.")
+        json: bool
+    }
+    /// Stop telling an agent what the others post, so that they cannot sway it. It can still post, and read.
+    Mute {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(positional: true, help: "The agent, such as sub:5.")
+        agent: str
+    }
+    /// Tell a muted agent what the others post again, and what it missed.
+    Unmute {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(positional: true, help: "The agent, such as sub:5.")
+        agent: str
+    }
+    /// End a run, so that its thread has no board. All its files are kept.
+    Close {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "The root thread of the run. Without it, the one that init would use.")
+        thread: Option<str>
+    }
+    /// Print what the other agents of a thread's run have posted since the last call. For hooks.
+    @cli.Command(hidden: true)
+    HookSync {
+        @cli.Command(help: "Read the agent and the event from the JSON that Claude Code and Codex give a hook, and answer in the JSON they take.")
+        stdin: bool
+        @cli.Command(help: "The thread at the root of the agent's tree.")
+        root_thread: Option<str>
+        @cli.Command(help: "The agent's own thread.")
+        thread: Option<str>
+        @cli.Command(help: "The agent's path when it is a subagent, such as 2.1.")
+        subagent: Option<str>
+        @cli.Command(help: "Also tell the commands on this machine which agent it runs, and in which root thread, and tell the agent of its board.")
+        session_start: bool
+    }
+    /// List the *.patch files of a run by name, with the size and the time of each.
+    Patches {
+        @cli.Command(positional: true, help: "The path that init printed.")
+        dir: str
+        @cli.Command(help: "Print JSON.")
+        json: bool
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { respond() }
+}
+
+/// Runs the command this process was given, and gives the process status.
+priv fn respond() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let failure = try {
+        std.sys.Stdio.write_out(run(cli.parse<Command>(std.os.args())?)?)?
+        return 0
+    } catch {
+        Failure { error, message, path } => Failure { error, message, path }
+        std.sys.IoError { .. } => return 1
+        usage => {
+            if usage.code == 0 { return cli.report(usage) }
+            refuse(std.text.trim_end(cli.show(usage)))
+        }
+    }
+    std.sys.Stdio.eprintln(std.json.encode(failure))
+    failure.error.status()
+}
+
+/// What the command prints.
+priv fn run(command: Command) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    match command {
+        .Init { slug, existing, dir, thread } => {
+            let root = find_thread(thread)?
+            let runs = find_runs()?
+            if dir is .Some(_) && slug is .Some(_) { fail refuse("--dir already says where the board is, so leave out the slug.") }
+            if dir is .None && slug is .None && !existing { fail refuse("say what the run is about, as in `herd init fix-login`, or join the one that is open with --existing.") }
+            let name = slug.clone() ?? root.clone() ?? "board"
+            if existing && dir is .None && root is .Some(id) { return "${join_run(runs, name, id)?}\n" }
+            let place = if dir is .Some(path) { make_board(path)? } else { create_run(runs, name, existing)? }
+            if root is .Some(id) { link_thread(runs, id, place)? }
+            "$place\n"
+        }
+        .Post { dir, from, to, files, kind, message, json } => {
+            let to = read_names("--to", to)?
+            let from = from.clone() ?? find_agent("--from")?[0].clone()
+            check_agent("--from", from)?
+            let msg = if message == "-" { read_input()? } else { message.clone() }
+            if msg.trim().is_empty() { fail refuse("the message is empty.") }
+            let files = clean_files(files, find_checkout())
+            let kind = kind ?? if files.is_empty() { Kind.Finding } else { Kind.Claim }
+            let line = post(dir, Entry { ts: format_now(), from, kind, msg, to, files })?
+            if json { "{\"line\":$line}\n" } else { "$line\n" }
+        }
+        .Read { dir, since, from, reader, kind, json } => {
+            let wanted = want_news_of(reader)?
+            wanted.from = from.clone()
+            wanted.kinds = kind.clone()
+            let found = read_entries(dir, Cursor.parse(since)?, wanted)?
+            std.sys.Stdio.write_out(if json { "${std.json.encode(found)}\n" } else { format_entries(found) }) catch { e => fail explain("write", e) }
+            // Another agent can look at what this one would be told, and a part of the board is not all of it.
+            if !reader.is_empty() && from is .None && kind.is_empty() && is_here(wanted.reader[0])? {
+                let _ = record_seen(dir, wanted.reader, Cursor.parse(since)?, Cursor.parse(found.next_cursor)?, 0)
+            }
+            ""
+        }
+        .Watch { dir, once, since, reader, kind, exclude_from, interval_ms, timeout_s, json } => {
+            if interval_ms < MIN_INTERVAL_MS { fail refuse("--interval-ms is at least $MIN_INTERVAL_MS.") }
+            let wanted = want_news_of(if once && reader.is_empty() { find_agent("--for")? } else { reader.clone() })?
+            if exclude_from is .Some(name) { wanted.not_from.push(name.clone()) }
+            wanted.kinds = kind.clone()
+            let start = if since is .Some(cursor) { cursor } else if once { find_board_end(dir)? } else { "0" }
+            let found = watch_entries(dir, Cursor.parse(start)?, wanted, interval_ms, timeout_s)?
+            if json { return "${std.json.encode(found)}\n" }
+            if found.timed_out is .Some(_) && !once { "" } else { format_entries(found) }
+        }
+        .Status { dir, json } => {
+            let status = read_status(dir)?
+            if json { "${std.json.encode(status)}\n" } else { status.to_text() }
+        }
+        .Mute { dir, agent } => {
+            set_muted(dir, agent, true)?
+            "$agent is muted: hooks tell it nothing from this board, and it can still post.\n"
+        }
+        .Unmute { dir, agent } => {
+            set_muted(dir, agent, false)?
+            "$agent is not muted: hooks tell it what is new, and what it missed.\n"
+        }
+        .Close { dir, thread } => {
+            check_board(dir)?
+            let root = find_thread(thread)? ?? fail refuse("this machine does not say which root thread it is in, so --thread has to.")
+            close_run(find_runs()?, dir, root)?
+        }
+        .HookSync { stdin, root_thread, thread, subagent, session_start } => {
+            let call = if stdin { read_call(read_input()?)? } else {
+                Call {
+                    root_thread: root_thread.clone() ?? fail refuse("a hook has to say its --root-thread.")
+                    thread: thread.clone() ?? fail refuse("a hook has to say its --thread.")
+                    subagent: subagent.clone()
+                    is_session_start: session_start
+                }
+            }
+            check_thread_id(call.root_thread)?
+            check_thread_id(call.thread)?
+            let names = read_names("--subagent", name_agent(call.thread, call.subagent))?
+            if call.is_session_start {
+                remember_thread(call.root_thread)?
+                remember_agent(call.root_thread, names)?
+            }
+            give_news(find_runs()?, call)?
+            ""
+        }
+        .Patches { dir, json } => {
+            let patches = list_patches(dir)?
+            if json { "{\"patches\":${std.json.encode(patches)}}\n" } else { format_patches(patches) }
+        }
+    }
+}
+
+/// The news of the agent of these `names`, or everything when there are none.
+priv fn want_news_of(names: Vec<str>) -> Wanted needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    Wanted.for_agent(add_aliases(read_names("--for", names)?)?)
+}
+
+priv fn read_input() -> str needs { std.sys.Stdio } fails { Failure } {
+    let bytes = std.sys.Stdio.read_all_bytes(MAX_MESSAGE_BYTES) catch { _ => fail refuse("standard input is longer than 1 MiB, or could not be read.") }
+    let text = bytes.to_str() ?? fail refuse("standard input is not UTF-8 text.")
+    std.text.trim_end(text)
+}
+
+/// One entry a line, and the cursor last.
+priv fn format_entries(found: Entries) -> str {
+    let text = ""
+    for entry in found.entries { text.push(entry.to_text()) }
+    for place in found.unreadable { text.push("line ${place.line} of ${place.writer} is not an entry\n") }
+    text.push("next: --since ${found.next_cursor}\n")
+    text
+}
+
+priv fn format_patches(patches: [PatchFile]) -> str {
+    let text = ""
+    for p in patches { text.push("${p.path} ${p.bytes} bytes ${p.modified}\n") }
+    text
+}

@@ -1,0 +1,244 @@
+namespace herd
+
+bundle Fakes = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test }
+
+/// Runs a command line and gives what it printed, or its status and error code.
+priv fn ask(words: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    std.sys.Env.Test.clear_args()
+    for word in words { std.sys.Env.Test.push_arg(word) }
+    let status = respond()
+    let out = std.sys.Stdio.Capture.stdout_text()?
+    if status == 0 { return out }
+    let said: Option<Failure> = try std.json.decode<Failure>(std.sys.Stdio.Capture.stderr_text()?)
+    let code = if said is .Some(said) { std.text.trim_matches(std.json.encode(said.error), "\"") } else { "no code" }
+    "$out$status $code"
+}
+
+/// Makes the run /runs/1970-01-01-r.
+priv fn make_run() -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    std.sys.Env.Test.set("HERD_DIR", "/runs")
+    ask(["init", "r"])?.trim()
+}
+
+/// Puts an entry in the file of `from` as another machine would.
+priv fn write_entry(run: str, from: str, ts: str, msg: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$run/board/${name_file(from)}.jsonl"
+    let old = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    let entry = Entry { ts: ts.clone(), from: from.clone(), kind: .Finding, msg: msg.clone() }
+    std.sys.write_text(path, "$old${std.json.encode(entry)}\n")?
+}
+
+test "init makes a run beside the ones there are, and joins one when asked" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        assert ask(["init", "../My Run"])? == "/runs/1970-01-01-my-run\n"
+        assert ask(["post", "/runs/1970-01-01-my-run", "--from", "a", "--kind", "claim", "x"])? == "1\n"
+        assert ask(["init", "my-run"])? == "/runs/1970-01-01-my-run_2\n"
+        assert ask(["init", "my-run"])? == "/runs/1970-01-01-my-run_3\n"
+        assert ask(["init", "my-run-2", "--existing"])? == "/runs/1970-01-01-my-run-2\n"
+        assert ask(["init", "my-run", "--existing"])? == "/runs/1970-01-01-my-run\n"
+        assert count_lines(std.sys.Fs.read("/runs/1970-01-01-my-run/board/a.jsonl")?) == 1
+        assert std.sys.Fs.list("/runs/1970-01-01-my-run_3/board")?.is_empty()
+        assert std.sys.Fs.list("/runs/1970-01-01-my-run_3/patches")?.is_empty()
+        assert ask(["init", "../.."])? == "2 invalid_arguments"
+    }
+}
+
+test "read merges the writers by time, names what it cannot read, and pages past what it leaves out" {
+    provide { Fakes } {
+        let run = make_run()?
+        assert ask(["read", "$run", "--json"])? == "{\"entries\":[],\"next_cursor\":\"0\"}\n"
+        assert ask(["post", "$run", "--from", "W 1", "--kind", "claim", "one \"q\"\ntwo"])? == "1\n"
+        std.sys.Stdio.Capture.feed_text("from\nstdin\n")
+        assert ask(["post", "$run", "--from", "W 1", "--kind", "warn", "-", "--json"])? == "{\"line\":2}\n"
+        assert std.sys.Fs.read_text("$run/board/${name_file("W 1")}.jsonl")? == "{\"ts\":\"1970-01-01T00:00:00Z\",\"from\":\"W 1\",\"kind\":\"claim\",\"msg\":\"one \\\"q\\\"\\ntwo\"}\n{\"ts\":\"1970-01-01T00:00:00Z\",\"from\":\"W 1\",\"kind\":\"warn\",\"msg\":\"from\\nstdin\"}\n"
+        assert ask(["post", "$run", "--from", "w-1", "--kind", "done", "x"])? == "1\n"
+        std.sys.Fs.remove("$run/board/w-1.jsonl")?
+        // The first of these is later as text and earlier as time.
+        write_entry(run, "b", "1970-01-01T01:00:00.5+01:00", "half")?
+        write_entry(run, "a", "1970-01-01T00:00:00.25Z", "quarter")?
+        assert ask(["read", "$run"])?.starts_with("1970-01-01T00:00:00Z W 1 claim: one \"q\"\n    two\n1970-01-01T00:00:00Z W 1 warn: from\n    stdin\n1970-01-01T00:00:00.25Z a finding: quarter\n1970-01-01T01:00:00.5+01:00 b finding: half\nnext: --since ")
+        let since = std.json.Cursor.new(ask(["read", "$run", "--json"])?).field("next_cursor")?.as_str()?
+        let torn = std.sys.Fs.read_text("$run/board/a.jsonl")?
+        std.sys.write_text("$run/board/a.jsonl", "$torn\n{\"ts\":")?
+        let later = std.json.Cursor.new(ask(["read", "$run", "--since", "$since", "--json"])?)
+        assert later.field("entries")?.at_end() == false && later.get_field("unreadable")? is .None
+        assert ask(["post", "$run", "--from", "a", "--kind", "done", "end"])? == "4\n"
+        let found = std.json.Cursor.new(ask(["read", "$run", "--since", "$since", "--kind", "done", "--from", "a", "--json"])?)
+        assert found.field("entries")?.index(0)?.field("line")?.as_u64()? == 4
+        assert found.field("unreadable")?.index(0)?.field("line")?.as_u64()? == 3
+        let end = found.field("next_cursor")?.as_str()?
+        let left_out = std.json.Cursor.new(ask(["read", "$run", "--since", "$since", "--kind", "question", "--json"])?)
+        assert left_out.field("next_cursor")?.as_str()? == end
+        assert ask(["read", "$run", "--since", "$end", "--json"])? == "{\"entries\":[],\"next_cursor\":\"$end\"}\n"
+        assert ask(["read", "$run", "--since", "7"])? == "2 invalid_arguments"
+    }
+}
+
+test "post refuses what is no entry, and a directory with no board" {
+    provide { Fakes } {
+        let run = make_run()?
+        assert ask(["post", "$run", "--from", " .. ", "--kind", "claim", "x"])? == "2 invalid_arguments"
+        assert ask(["post", "$run", "--from", "a", "--kind", "claim", " "])? == "2 invalid_arguments"
+        assert ask(["post", "$run", "--from", "a", "--kind", "note", "x"])? == "2 invalid_arguments"
+        assert ask(["post", "$run", "--from", "a", "--kind", "claim", "two", "words"])? == "2 invalid_arguments"
+        assert std.sys.Fs.list("$run/board")?.is_empty()
+        std.sys.Fs.make_dir_all("/typo")?
+        for line in ["post /typo --from a --kind claim x", "read /typo", "watch /typo"] { assert ask(line.split(" "))? == "1 no_board" }
+        assert std.sys.Fs.list("/typo")?.is_empty()
+    }
+}
+
+test "patches are listed by name, and nothing else is" {
+    provide { Fakes } {
+        let run = make_run()?
+        assert ask(["patches", "$run", "--json"])? == "{\"patches\":[]}\n"
+        for name in ["b.patch", "a.patch", "notes.txt"] { std.sys.write_text("$run/patches/$name", name)? }
+        std.sys.Fs.make_dir_all("$run/patches/c.patch")?
+        let listed = std.json.Cursor.new(ask(["patches", "$run", "--json"])?).field("patches")?
+        assert listed.index(0)?.field("path")?.as_str()? == "$run/patches/a.patch"
+        assert listed.index(0)?.field("bytes")?.as_u64()? == 7
+        assert listed.index(1)?.field("path")?.as_str()? == "$run/patches/b.patch"
+        let third: Option<std.json.Cursor> = try listed.index(2)
+        assert third is .None
+    }
+}
+
+test "init points the root thread at the run, and a thread id names nothing else" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let _ = ask(["init", "none"])?
+        std.sys.Fs.make_dir_all("/home/me/.herd/state")?
+        std.sys.write_text("/home/me/.herd/state/thread", " \n")?
+        let _ = ask(["init", "none"])?
+        assert !std.sys.Fs.exists("/runs/.by-thread")?
+        std.sys.write_text("/home/me/.herd/state/thread", "jam_File-1\n")?
+        let _ = ask(["init", "a"])?
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_File-1")? == "1970-01-01-a\n"
+        std.sys.Env.Test.set("HERD_THREAD", "jam_env")
+        let _ = ask(["init", "b"])?
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_env")? == "1970-01-01-b\n"
+        let _ = ask(["init", "c", "--thread", "jam_flag"])?
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_flag")? == "1970-01-01-c\n"
+        assert std.sys.Fs.list("/runs/.by-thread")?.len() == 3
+        for wrong in ["", "../x", "a/b", "..", "a b"] { assert ask(["init", "refused", "--thread", "$wrong"])? == "2 invalid_arguments" }
+        assert !std.sys.Fs.exists("/runs/1970-01-01-refused")?
+    }
+}
+
+test "init --existing joins the run that its thread has open, from any day, and makes one only when there is none" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.Fs.make_dir_all("/runs/1969-12-31-foo/board")?
+        std.sys.Fs.make_dir_all("/runs/.by-thread")?
+        std.sys.write_text("/runs/.by-thread/jam_root", "1969-12-31-foo\n")?
+        for slug in ["foo", "bar"] { assert ask(["init", "$slug", "--existing", "--thread", "jam_root"])? == "/runs/1969-12-31-foo\n" }
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_root")? == "1969-12-31-foo\n"
+        assert std.sys.Fs.list("/runs")?.len() == 2
+        assert ask(["init", "foo", "--existing", "--thread", "jam_other"])? == "/runs/1970-01-01-foo\n"
+        assert ask(["init", "foo", "--thread", "jam_root"])? == "/runs/1970-01-01-foo_2\n"
+        assert ask(["init", "foo", "--existing", "--thread", "jam_root"])? == "/runs/1970-01-01-foo_2\n"
+        std.sys.Fs.remove_tree("/runs/1970-01-01-foo_2")?
+        assert ask(["init", "new", "--existing", "--thread", "jam_root"])? == "/runs/1970-01-01-new\n"
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_root")? == "1970-01-01-new\n"
+        let _ = ask(["close", "/runs/1970-01-01-new", "--thread", "jam_root"])?
+        assert ask(["init", "foo", "--existing", "--thread", "jam_root"])? == "/runs/1970-01-01-foo\n"
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_root")? == "1970-01-01-foo\n"
+    }
+}
+
+test "watch gives up in time, and wakes for nothing it was told to leave out" {
+    provide { Fakes } {
+        let run = make_run()?
+        for from in ["me", "you", "me"] { let _ = ask(["post", "$run", "--from", "$from", "--kind", "done", "x"])? }
+        let since = Cursor.parse("0")?
+        since.advance("you", std.sys.Fs.stat("$run/board/you.jsonl")?.len)
+        let started = std.sys.Clock.now()
+        let gave_up = std.json.Cursor.new(ask(["watch", "$run", "--since", "${since.to_text()}", "--exclude-from", "me", "--timeout-s", "3", "--json"])?)
+        assert gave_up.field("timed_out")?.as_bool()?
+        assert Cursor.parse(gave_up.field("next_cursor")?.as_str()?)?.get("me") == std.sys.Fs.stat("$run/board/me.jsonl")?.len
+        assert std.sys.Clock.now() - started == 3_000_000_000
+        assert ask(["watch", "$run", "--since", "${since.to_text()}", "--exclude-from", "me", "--timeout-s", "1"])? == ""
+        assert ask(["watch", "$run", "--exclude-from", "me"])?.starts_with("1970-01-01T00:00:00Z you done: x\nnext: ")
+        assert ask(["watch", "$run", "--interval-ms", "99"])? == "2 invalid_arguments"
+    }
+}
+
+/// Time in which another agent posts, at the end of the third nap.
+priv layer BusyClock: std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+    fn sleep(d: std.time.Duration) {
+        std.sys.Clock.sleep(d)
+        if std.sys.Clock.now() == 1_500_000_000 { let _ = post_many("/runs/1970-01-01-r", "you", 1) }
+    }
+    ..
+}
+
+test "watch wakes at its first look after the post it waits for" {
+    provide { Fakes, BusyClock } {
+        let run = make_run()?
+        let _ = ask(["post", "$run", "--from", "me", "--kind", "done", "x"])?
+        let woke = std.json.Cursor.new(ask(["watch", "$run", "--exclude-from", "me", "--timeout-s", "9", "--json"])?)
+        assert woke.field("entries")?.index(0)?.field("msg")?.as_str()? == "you 0"
+        assert woke.get_field("timed_out")? is .None
+        assert std.sys.Clock.now() == 1_500_000_000
+    }
+}
+
+/// A file that another machine has just changed, until the clock has moved on 75 ms.
+priv layer StaleFiles: std.sys.Fs needs { std.sys.Clock, std.sys.Fs } {
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        if path.ends_with("/board") && std.sys.Clock.now() == 0 { fail std.sys.io(.Other { code: 116 }, path) }
+        std.sys.Fs.exists(path)?
+    }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with("you.jsonl") && std.sys.Clock.now() < 75_000_000 { fail std.sys.io(.Other { code: 116 }, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+test "a read that finds a stale file tries again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, StaleFiles } {
+        std.sys.Fs.make_dir_all("/r/board")?
+        std.sys.Fs.make_dir_all("/r/patches")?
+        write_entry("/r", "you", "1970-01-01T00:00:00Z", "x")?
+        let found = read_entries("/r", Cursor.parse("0")?, Wanted {})?
+        assert found.entries.len() == 1 && std.sys.Clock.now() == 100_000_000
+    }
+}
+
+/// Whether each of `count` posts got a line number, larger than the one before.
+priv fn post_many(run: str, from: str, count: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let last: u64 = 0
+    for nth in 0..count {
+        let line = post(run, Entry { ts: "1970-01-01T00:00:00Z", from: from.clone(), kind: .Finding, msg: "$from $nth" }) catch { Failure { .. } => return false }
+        if line <= last { return false }
+        last = line
+    }
+    true
+}
+
+test "writers at the same time lose no entry and cut none, with a name each or one for all" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("board")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let run = dir.path()
+        std.sys.Fs.make_dir_all("$run/board")?
+        let kept = std.tasks.par_map(["a", "b", "c", "d", "one", "one", "one", "one"]) { from => post_many(run, from, 25) }
+        assert !kept.contains(false)
+        let found = read_entries(run, Cursor.parse("0")?, Wanted {})?
+        assert found.unreadable.is_empty()
+        let places: Set<str> = Set.new()
+        for entry in found.entries { places.insert("${entry.from} ${entry.line}") }
+        assert found.entries.len() == 200 && places.len() == 200
+        for from in ["a", "b", "c", "d"] { assert places.contains("$from 25") }
+        assert places.contains("one 100")
+    }
+}

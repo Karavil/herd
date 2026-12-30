@@ -1,0 +1,42 @@
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Context } from "./context.ts";
+import { replaceFile } from "./files.ts";
+
+/** What the start of a session finds out for the tool calls after it. */
+export type Session = {
+  readonly herdDir: string;
+  readonly nudgeMode: string;
+  /** The herd program that hooks run, or empty when this machine has none. */
+  readonly program: string;
+  /** How the agent runs herd in its shell: by name, or by path when the name does not work there. */
+  readonly command: string;
+};
+
+/** A file of this plugin about one thread. */
+export const findThreadFile = (ctx: Context, threadId: string, kind: string): string =>
+  join(ctx.pluginDataDir, "threads", threadId + "." + kind);
+
+export const saveSession = (ctx: Context, session: Session): Promise<void> =>
+  replaceFile(findThreadFile(ctx, ctx.threadId, "json"), (temporary) => writeFileSync(temporary, JSON.stringify(session)));
+
+/** Undefined when the plugin was added after the session started. */
+export function readSession(ctx: Context): Session | undefined {
+  try {
+    return JSON.parse(readFileSync(findThreadFile(ctx, ctx.threadId, "json"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+}
+
+/** Most threads have no board, so a tool call in one costs a single stat here and starts no process. */
+export function hasBoard(herdDir: string, rootThreadId: string): boolean {
+  try {
+    const link = join(herdDir || join(homedir(), ".herd/runs"), ".by-thread", rootThreadId);
+    return statSync(link, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
+}

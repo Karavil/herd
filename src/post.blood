@@ -1,0 +1,45 @@
+namespace herd
+
+/// Adds an entry to the file of its author in `run` and gives its line number there. On a network disk only
+/// one machine may write a file, so each author has one. The lock is for the processes of that machine.
+pub fn post(run: str, entry: Entry) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let writer = name_file(entry.from)
+    if to_slug(entry.from) == "" { fail refuse("--from needs a letter or a digit.") }
+    check_board(run)?
+    let path = "$run/board/$writer.jsonl"
+    let line = std.json.encode(entry)
+    std.sys.Fs.with_lock("$run/board/.$writer.lock", .Exclusive) {
+        let is_begun = retry_stale() { try std.sys.Fs.exists(path) }?
+        let log = if is_begun { retry_stale() { try std.sys.Fs.read(path) }? } else { [] }
+        let added = frame_line(log, line)
+        append(path, added)?
+        count_lines(log) + count_lines(added)
+    } catch { e => fail explain("post to", e) }
+}
+
+/// The name of the file of `from`, which no other name has: the slug, and a hash when the slug is not all
+/// of the name. No slug has a _.
+pub fn name_file(from: str) -> str {
+    let slug = to_slug(from)
+    if slug == from { return slug }
+    "${slug}_${hash_text(from)}"
+}
+
+/// 16 hex digits that stand for `text` in the name of a file.
+pub fn hash_text(text: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(text))
+    let hex: Vec<u8> = []
+    for byte in hash[..8] { hex.push_hex(byte.to_u64(), 2, .Lower) }
+    hex.to_str() ?? ""
+}
+
+/// Returns once the text is on stable storage.
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    let written = try {
+        std.sys.Fs.write_all(file, text)?
+        std.sys.Fs.sync(file, .Stable)?
+    }
+    std.sys.Fs.close(move file)?
+    written?
+}

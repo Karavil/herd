@@ -1,0 +1,18 @@
+namespace herd
+
+test "a shell of Codex or Claude Code names its thread, HERD_THREAD wins, and only Codex names its agent" {
+    provide { std.sys.Env.Test } {
+        assert find_shell_thread() is .None && find_shell_agent()? is .None
+        std.sys.Env.Test.set("CLAUDE_CODE_SESSION_ID", "claude")
+        assert find_shell_thread() == .Some("claude") && find_shell_agent()? is .None
+        std.sys.Env.Test.set("CODEX_SESSION_ID", "codex")
+        std.sys.Env.Test.set("CODEX_THREAD_ID", "codex")
+        assert find_shell_thread() == .Some("codex") && find_shell_agent()? == .Some(["parent", "codex"])
+        std.sys.Env.Test.set("CODEX_THREAD_ID", "child")
+        assert find_shell_thread() == .Some("codex") && find_shell_agent()? == .Some(["sub:child", "child"])
+        std.sys.Env.Test.set("HERD_THREAD", "mine")
+        assert find_shell_thread() == .Some("mine") && find_shell_agent()? is .None
+        std.sys.Env.Test.set("HERD_AGENT", "sub:3, ses_3")
+        assert find_shell_agent()? == .Some(["sub:3", "ses_3"])
+    }
+}

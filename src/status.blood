@@ -1,0 +1,140 @@
+namespace herd
+
+/// Who is at work in a run, and on what.
+@derive(std.Json)
+pub struct Status {
+    agents: Vec<Worker>
+    overlaps: Vec<Overlap>
+    muted: Vec<str>
+    patches: u64
+}
+
+/// What an agent's own entries say about it, and its receipt.
+@derive(Eq, Hash, Show, std.Json)
+pub struct Worker {
+    agent: str
+    /// The files of its last claim that named any.
+    files: Vec<str>
+    is_done: bool = false
+    /// None when it has read nothing yet.
+    @std.Json(omit_empty)
+    seen: Option<Seen> = .None
+}
+
+/// Two agents at work whose claims meet: the same path, or one inside the other.
+@derive(Eq, std.Json)
+pub struct Overlap { first: Claimed, second: Claimed }
+
+@derive(Eq, std.Json)
+pub struct Claimed { agent: str, file: str }
+
+pub fn read_status(run: str) -> Status needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let agents = list_workers(read_entries(run, Cursor.parse("0")?, Wanted {})?.entries)
+    for (agent, receipt) in list_receipts(run)? {
+        let i = find_worker(mut agents, agent)
+        agents[i].seen = .Some(count_unread(run, receipt)?)
+    }
+    Status { overlaps: find_overlaps(agents), agents, muted: list_markers("$run/.muted")?, patches: list_patches(run)?.len() }
+}
+
+/// Every author of `entries`, which are by time, in the order they came.
+pub fn list_workers(entries: [NumberedEntry]) -> Vec<Worker> {
+    let workers: Vec<Worker> = []
+    for entry in entries {
+        let i = find_worker(mut workers, entry.from)
+        workers[i].follow(entry.kind, entry.files)
+    }
+    workers
+}
+
+/// The place of `agent` in `workers`, at the end when it is new.
+priv fn find_worker(mut workers: Vec<Worker>, agent: str) -> u64 {
+    if workers.find_index({ w => w.agent == agent }) is .Some(i) { return i }
+    workers.push(Worker { agent: agent.clone(), files: [] })
+    workers.len() - 1
+}
+
+/// What one more entry of this agent changes. Being done gives up its files, and only a claim ends that.
+pub fn Worker.follow(mut w: Worker, kind: Kind, files: Vec<str>) {
+    match kind {
+        .Done => {
+            w.is_done = true
+            w.files = []
+        }
+        .Claim => {
+            w.is_done = false
+            if !files.is_empty() { w.files = files.clone() }
+        }
+        .Finding | .Warn | .Patch | .Question => ()
+    }
+}
+
+/// An agent that is done has no files, so only agents at work can meet.
+pub fn find_overlaps(workers: [Worker]) -> Vec<Overlap> {
+    let overlaps: Vec<Overlap> = []
+    for i in 0..workers.len() {
+        for k in i + 1..workers.len() {
+            for a in workers[i].files {
+                for b in workers[k].files {
+                    if !do_meet(a, b) { continue }
+                    overlaps.push(Overlap {
+                        first: Claimed { agent: workers[i].agent.clone(), file: a.clone() }
+                        second: Claimed { agent: workers[k].agent.clone(), file: b.clone() }
+                    })
+                }
+            }
+        }
+    }
+    overlaps
+}
+
+/// Whether two claimed paths can hold the same file. A pattern counts as the directory that it starts from,
+/// so this can warn once too often, and never too little.
+pub fn do_meet(a: str, b: str) -> bool {
+    let first = find_area(a)
+    let second = find_area(b)
+    first == second || is_inside(first, second) || is_inside(second, first)
+}
+
+priv fn is_inside(path: str, directory: str) -> bool {
+    directory == "." && !std.path.is_abs(path) || std.path.is_under_in(.Posix, path, directory)
+}
+
+priv fn find_area(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.contains("*") || part.contains("{") || part.contains("[") || part.contains("?") { break }
+        parts.push(part.clone())
+    }
+    let area = std.text.join(parts, "/")
+    std.path.normalize(if area == "" && path.starts_with("/") { "/" } else { area })
+}
+
+/// The paths as other machines know them: from the top of the checkout at `root`.
+pub fn clean_files(files: [str], root: Option<str>) -> Vec<str> {
+    let cleaned: Vec<str> = []
+    for file in files {
+        if file.trim() == "" { continue }
+        let path = std.path.normalize(file.trim())
+        if root is .Some(top) && (path == top || is_inside(path, top)) { path = std.path.relative(top, path) }
+        if !cleaned.contains(path) { cleaned.push(path) }
+    }
+    cleaned
+}
+
+pub fn Status.to_text(s: Status) -> str {
+    let active = s.agents.filter { w => !w.is_done }
+    let text = "active: ${active.len()}\n"
+    for w in active {
+        let files = if w.files.is_empty() { "no files claimed" } else { std.text.join(w.files, ", ") }
+        let seen = if w.seen is .Some(seen) { "seen ${seen.ts}, ${seen.unread} unread" } else { "nothing seen yet" }
+        text.push("    ${w.agent}: $files ($seen)\n")
+    }
+    for o in s.overlaps { text.push("OVERLAP: ${o.first.agent} claims ${o.first.file}, and ${o.second.agent} claims ${o.second.file}\n") }
+    text.push("muted: ${list_or_none(s.muted)}\n")
+    text.push("patches: ${s.patches}\n")
+    text.push("done: ${list_or_none(s.agents.filter { w => w.is_done }.map { w => w.agent.clone() })}\n")
+    text
+}
+
+priv fn list_or_none(names: Vec<str>) -> str { if names.is_empty() { "none" } else { std.text.join(names, ", ") } }

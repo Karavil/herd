@@ -1,0 +1,19 @@
+namespace herd
+
+/// The root thread that the shell of this command names. Claude Code and Codex name it in every shell they start.
+pub fn find_shell_thread() -> Option<str> needs { std.sys.Env } {
+    for name in ["HERD_THREAD", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"] {
+        if std.sys.Env.var_non_empty(name) is .Some(thread) { return .Some(thread) }
+    }
+    .None
+}
+
+/// All names of the agent that the shell of this command names. Codex names it in every shell, and Claude Code
+/// never does: the shell of its subagent looks like that of the parent.
+pub fn find_shell_agent() -> Option<Vec<str>> needs { std.sys.Env } fails { Failure } {
+    if std.sys.Env.var_non_empty("HERD_AGENT") is .Some(names) { return .Some(read_names("HERD_AGENT", names.split(","))?) }
+    let root = std.sys.Env.var_non_empty("CODEX_SESSION_ID") ?? return .None
+    let thread = std.sys.Env.var_non_empty("CODEX_THREAD_ID") ?? return .None
+    if find_shell_thread() != .Some(root.clone()) { return .None }
+    .Some(name_agent(thread, if thread == root { .None } else { .Some(thread.clone()) }))
+}

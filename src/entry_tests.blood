@@ -1,0 +1,54 @@
+namespace herd
+
+priv const KINDS: [Kind; 6] = [.Claim, .Finding, .Warn, .Patch, .Done, .Question]
+
+/// Whether `msg` comes back from one line of JSON.
+priv fn is_kept(msg: str) -> bool {
+    let entry = Entry { ts: "2026-01-02T03:04:05Z", from: msg.clone(), kind: .Finding, msg: msg.clone() }
+    let line = std.json.encode(entry)
+    for byte in std.bytes.of_str(line) { if byte < ' ' { return false } }
+    let back = std.json.decode<Entry>(line) catch { std.json.Bad { .. } => return false }
+    back == entry
+}
+
+test "every character that JSON escapes comes back, from one line" {
+    for byte in 0u8..128 {
+        let text = std.bytes.Bytes.new()
+        text.push_byte(byte)
+        assert is_kept(text.to_str()?)
+    }
+}
+
+test "any text comes back, from one line" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t =>
+        let text = std.bytes.Bytes.new()
+        let length = t.pick(40)
+        for _ in 0..length {
+            let part = match t.pick(6) {
+                0 => "\\"
+                1 => "\""
+                2 => "\r\n"
+                3 => "\u{2028}"
+                4 => "\u{1f47a}"
+                _ => "\u{1b}[0m"
+            }
+            text.push_str(part)
+            text.push_byte(t.pick(128).to_u8())
+        }
+        is_kept(text.to_str() ?? "")
+    }
+}
+
+test "a kind has one word, the same on the command line and in the file" {
+    let words: Set<str> = Set.new()
+    for kind in KINDS {
+        let word = std.text.trim_matches(std.json.encode(kind), "\"")
+        assert Kind.parse(word)? == kind
+        words.insert(word)
+    }
+    assert words.len() == 6
+    for wrong in ["", "Claim", "claims", " claim", "note"] {
+        let refused: Option<Kind> = try Kind.parse(wrong)
+        assert refused is .None
+    }
+}

@@ -1,0 +1,126 @@
+namespace herd
+
+/// Starts a session of an agent of `root` on this machine, as the plugin does.
+priv fn start(root: str, thread: str, subagent: str) -> str
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    let words: Vec<str> = ["hook-sync", "--session-start", "--root-thread", "$root", "--thread", "$thread"]
+    if subagent != "" {
+        words.push("--subagent")
+        words.push(subagent.clone())
+    }
+    ask(words)?
+}
+
+test "a command posts as the agent of its machine, and has to say which when there are several" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        let post: Vec<str> = ["post", "$run", "--kind", "finding", "x"]
+        assert ask(post)? == "2 invalid_arguments"
+        assert ask(["watch", "$run", "--once"])? == "2 invalid_arguments"
+        assert start("jam_root", "jam_root", "")? == ""
+        assert start("jam_root", "jam_root", "")? == ""
+        assert std.sys.Fs.read_text("/home/me/.herd/state/agents/jam_root")? == "parent,jam_root\n"
+        assert ask(post)? == "1\n"
+        assert std.sys.Fs.exists("$run/board/parent.jsonl")?
+        assert ask(["post", "$run", "--from", "w1", "--kind", "finding", "x"])? == "1\n"
+        assert start("jam_root", "jam_2", "2")? == ""
+        assert std.sys.Fs.read_text("/home/me/.herd/state/agents/jam_root")? == "parent,jam_root\nsub:2,jam_2\n"
+        assert ask(post)? == "2 invalid_arguments"
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("parent, sub:2 all run on this machine")
+        assert ask(["watch", "$run", "--once"])? == "2 invalid_arguments"
+        assert ask(["post", "$run", "--from", "parent", "--kind", "finding", "x"])? == "2\n"
+        assert start("jam_other", "jam_3", "2.1")? == ""
+        assert std.sys.Fs.read_text("/home/me/.herd/state/agents/jam_other")? == "sub:2.1,jam_3\n"
+        assert std.sys.Fs.read_text("/home/me/.herd/state/thread")? == "jam_other\n"
+        assert ask(post)? == "1\n"
+        assert std.sys.Fs.read_text("$run/board/${name_file("sub:2.1")}.jsonl")?.contains("\"from\":\"sub:2.1\"")
+        std.sys.Env.Test.set("HERD_THREAD", "jam_root")
+        assert ask(post)? == "2 invalid_arguments"
+        std.sys.Env.Test.set("HERD_AGENT", "sub:2, jam_2")
+        assert ask(post)? == "1\n"
+        assert std.sys.Fs.read_text("$run/board/${name_file("sub:2")}.jsonl")?.contains("\"from\":\"sub:2\"")
+        std.sys.Env.Test.set("HERD_AGENT", "sub:2,")
+        assert ask(post)? == "2 invalid_arguments"
+    }
+}
+
+test "a muted agent is told nothing until it is unmuted, can post, and then misses nothing" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        let hook = "hook-sync --root-thread jam_root --thread jam_5 --subagent 5".split(" ")
+        let other = "hook-sync --root-thread jam_root --thread jam_6 --subagent 6".split(" ")
+        assert ask(["mute", "$run", "sub:5"])?.starts_with("sub:5 is muted")
+        assert std.sys.Fs.list("$run/.muted")?.len() == 1 && std.sys.Fs.stat("$run/.muted/sub%3A5")?.len == 0
+        write_entry(run, "w1", "2026-01-01T00:00:01Z", "all")?
+        let _ = ask(["post", "$run", "--from", "parent", "--to", "sub:5", "--kind", "warn", "you"])?
+        assert ask(hook)? == "Herd board: $run. You are sub:5 on it.\n"
+        assert ask(hook)? == ""
+        assert ask(other)?.ends_with(":\n2026-01-01T00:00:01Z w1 finding: all\n")
+        assert ask(["post", "$run", "--from", "sub:5", "--kind", "warn", "bad"])? == "1\n"
+        assert ask(["unmute", "$run", "sub:5"])?.starts_with("sub:5 is not muted")
+        assert ask(["unmute", "$run", "sub:5"])?.starts_with("sub:5 is not muted")
+        assert ask(hook)?.ends_with("where you are sub:5:\n[DIRECT -> sub:5] 1970-01-01T00:00:00Z parent warn: you\n2026-01-01T00:00:01Z w1 finding: all\n")
+        assert ask(hook)? == ""
+        let _ = ask(["mute", "$run", "jam_5"])?
+        write_entry(run, "w1", "2026-01-01T00:00:02Z", "more")?
+        assert ask(hook)? == ""
+        assert ask(["mute", "/typo", "sub:5"])? == "1 no_board"
+        assert ask(["mute", "$run", ".."])? == "2 invalid_arguments"
+    }
+}
+
+test "close takes the board from its thread, keeps every file, and leaves a newer run alone" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let hook = "hook-sync --root-thread jam_root --thread jam_5 --subagent 5".split(" ")
+        let old = ask(["init", "old", "--thread", "jam_root"])?.trim()
+        let new = ask(["init", "new", "--thread", "jam_root"])?.trim()
+        write_entry(old, "w1", "2026-01-01T00:00:01Z", "x")?
+        write_entry(new, "w1", "2026-01-01T00:00:01Z", "x")?
+        assert ask(["close", "$new"])? == "2 invalid_arguments"
+        assert ask(["close", "/typo", "--thread", "jam_root"])? == "1 no_board"
+        assert ask(["close", "$old", "--thread", "jam_root"])?.starts_with("jam_root has moved on to $new")
+        assert std.sys.Fs.read_text("/runs/.by-thread/jam_root")? == "1970-01-01-new\n"
+        let before = std.sys.Fs.read("$new/board/w1.jsonl")?
+        assert ask(["close", "$new", "--thread", "jam_root"])? == "Closed the board of jam_root. All files of $new are kept.\n"
+        assert std.sys.Fs.list("/runs/.by-thread")?.is_empty()
+        assert std.sys.Fs.read("$new/board/w1.jsonl")? == before
+        assert ask(hook)? == ""
+        assert ask(["close", "$new", "--thread", "jam_root"])?.starts_with("jam_root had no open board")
+        assert ask(["read", "$new"])?.starts_with("2026-01-01T00:00:01Z w1 finding: x\n")
+    }
+}
+
+test "the command that a hook gives for what it left out reads that and nothing for others" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+        for to in ["jam_5", "sub:5", "sub:6"] { let _ = ask(["post", "$run", "--from", "parent", "--to", "$to", "--kind", "warn", "for $to ${std.text.repeat("x", 1500)}"])? }
+        write_entry(run, "sub:5", "2026-01-01T00:00:00Z", "own")?
+        write_entry(run, "jam_5", "2026-01-01T00:00:00Z", "own")?
+        let news = ask("hook-sync --root-thread jam_root --thread jam_5 --subagent 5".split(" "))?
+        let command = std.text.strip_suffix(news.split("(run: herd ")[1], ")\n")?
+        let read = ask(command.split(" "))?
+        assert read.contains("for jam_5 xxx") && read.contains("for sub:5 xxx") && std.text.lines(read).len() == 3
+    }
+}
+
+test "a watch by the agent of a machine knows both names of it, and a list of names is taken as it is" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        assert start("jam_root", "jam_5", "5")? == ""
+        write_entry(run, "jam_5", "2026-01-01T00:00:00Z", "own")?
+        assert ask("watch $run --once --since 0 --timeout-s 1".split(" "))?.starts_with("next: ")
+        let _ = ask(["post", "$run", "--from", "parent", "--to", "jam_5", "--kind", "warn", "you"])?
+        assert ask("watch $run --once --since 0 --timeout-s 1".split(" "))?.starts_with("[DIRECT -> jam_5] ")
+        std.sys.write_text("/home/me/.herd/state/thread", "jam_b\n")?
+        write_entry(run, "jam_b", "2026-01-01T00:00:00Z", "of the other root")?
+        let _ = ask(["post", "$run", "--from", "sub:1", "--to", "jam_b", "--kind", "warn", "for the other root"])?
+        let read = ask("read $run --for parent,jam_a".split(" "))?
+        assert read.contains("jam_b finding: of the other root") && !read.contains("for the other root")
+    }
+}

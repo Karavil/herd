@@ -1,0 +1,53 @@
+namespace herd
+
+/// What a reader can see of the file of one writer.
+pub struct Log {
+    writer: str
+    text: Vec<u8>
+}
+
+/// A line of a log without its newline. The first line is number 1.
+@derive(Eq)
+pub struct Line {
+    writer: str
+    number: u64
+    text: Vec<u8>
+}
+
+/// Some lines of the logs, and the cursor that reads on from after them.
+pub struct Page {
+    lines: Vec<Line>
+    next: Cursor
+}
+
+/// The lines after `since`. Text that no newline ends is still being written, so the page leaves it for
+/// the next read.
+pub fn read_page(logs: [Log], since: Cursor) -> Page {
+    let page = Page { lines: [], next: since.clone() }
+    for log in logs {
+        let read = since.get(log.writer)
+        let number: u64 = 0
+        let start: u64 = 0
+        for end in 0..log.text.len() {
+            if log.text[end] != '\n' { continue }
+            number += 1
+            if start >= read { page.lines.push(Line { writer: log.writer.clone(), number, text: log.text.slice(start, end) }) }
+            start = end + 1
+        }
+        page.next.advance(log.writer, start)
+    }
+    page
+}
+
+pub fn count_lines(text: [u8]) -> u64 {
+    let count: u64 = 0
+    for byte in text { if byte == '\n' { count += 1 } }
+    count
+}
+
+/// What to append to `log` to add `line`. A process that died can leave a line with no newline, so this
+/// ends that line first, or the two would become one.
+pub fn frame_line(log: [u8], line: str) -> str {
+    let is_torn = log.len() > 0 && log[log.len() - 1] != '\n'
+    if is_torn { "\n$line\n" } else { "$line\n" }
+}

@@ -1,0 +1,23 @@
+namespace herd
+
+/// Stops hooks from telling `agent` what others post in `run`, or lets them again. The agent can still post.
+/// Each muted agent has a file of its own, so machines never wait for each other.
+pub fn set_muted(run: str, agent: str, is_muted: bool) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    check_agent("mute", agent)?
+    check_board(run)?
+    let path = find_marker("$run/.muted", agent)
+    if is_muted {
+        try {
+            std.sys.Fs.make_dir_all("$run/.muted")?
+            std.sys.Fs.close(std.sys.Fs.open(path, .Append)?)?
+        } catch { e => fail explain("write", e) }
+        return
+    }
+    std.sys.Fs.remove(path) catch { e => if e.kind != .NotFound { fail explain("remove", e) } }
+}
+
+/// Whether the agent with these names is muted in `run`.
+pub fn is_muted(run: str, names: [str]) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    for name in names { if is_there(find_marker("$run/.muted", name))? { return true } }
+    false
+}

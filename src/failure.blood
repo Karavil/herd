@@ -1,0 +1,40 @@
+namespace herd
+
+/// Why a command could not do its work: a code for programs, and a sentence for the agent that ran it.
+@derive(std.Json)
+pub struct Failure {
+    error: ErrorCode
+    message: str
+    /// The file, when one could not be used.
+    @std.Json(omit_empty)
+    path: Option<str> = .None
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ErrorCode {
+    InvalidArguments
+    NoBoard
+    /// What should lead to a run does not.
+    BadLink
+    /// Another command has not finished changing which run a thread has.
+    BoardBusy
+    FileNotFound
+    FileDenied
+    FileFailed
+}
+
+/// The process status for a failure, 2 as for any command line that is wrong.
+pub fn ErrorCode.status(e: ErrorCode) -> u8 { if e == .InvalidArguments { 2 } else { 1 } }
+
+pub fn refuse(move message: str) -> Failure { Failure { error: .InvalidArguments, message } }
+
+pub fn explain(action: str, error: std.sys.IoError) -> Failure {
+    let (code, reason) = match error.kind {
+        .NotFound => (ErrorCode.FileNotFound, "it does not exist")
+        .Denied | .NotPermitted => (ErrorCode.FileDenied, "permission denied")
+        .Other { code } => (ErrorCode.FileFailed, "system error $code")
+        kind => (ErrorCode.FileFailed, "$kind")
+    }
+    Failure { error: code, message: "could not $action ${error.path}: $reason", path: .Some(error.path.clone()) }
+}

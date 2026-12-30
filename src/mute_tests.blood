@@ -1,0 +1,57 @@
+namespace herd
+
+@derive(Copy, Eq)
+priv enum Move { TellAll, TellAgent, TellOther, Mute, Unmute, RunHook }
+
+const MOVES: [Move; 6] = [.TellAll, .TellAgent, .TellOther, .Mute, .Unmute, .RunHook]
+const STEPS: u64 = 5
+
+/// Makes the moves whose places are the base 6 digits of nth, and then lets the agent hear the rest. Gives what went wrong.
+priv fn follow(nth: u64) -> Option<str>
+    needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed } {
+    std.sys.Env.Test.set("HERD_DIR", "/runs$nth")
+    let run = ask(["init", "r", "--thread", "jam_root"])?.trim()
+    let hook = "hook-sync --root-thread jam_root --thread jam_5 --subagent 5"
+    let is_muted = false
+    // The posts the agent has to hear of, in the order they were made.
+    let owed = ""
+    let rest = nth
+    for step in 0..STEPS + 2 {
+        let act: Move = if step < STEPS { MOVES[rest % 6] } else if step == STEPS { .Unmute } else { .RunHook }
+        rest /= 6
+        match act {
+            .TellAll => {
+                let _ = ask("post $run --from parent --kind finding m$step".split(" "))?
+                owed.push(" m$step")
+            }
+            .TellAgent => {
+                let _ = ask("post $run --from parent --to sub:5 --kind finding m$step".split(" "))?
+                owed.push(" m$step")
+            }
+            .TellOther => { let _ = ask("post $run --from parent --to sub:6 --kind finding m$step".split(" "))? }
+            .Mute => {
+                let _ = ask("mute $run sub:5".split(" "))?
+                is_muted = true
+            }
+            .Unmute => {
+                let _ = ask("unmute $run sub:5".split(" "))?
+                is_muted = false
+            }
+            .RunHook => {
+                let heard = ""
+                for line in std.text.lines(ask(hook.split(" "))?) {
+                    if line.contains("finding: ") { heard.push(" ${line.split("finding: ")[1]}") }
+                }
+                if heard != (if is_muted { "" } else { owed.clone() }) { return .Some("run $nth, step $step: heard '$heard' and not '$owed'") }
+                if !is_muted { owed = "" }
+            }
+        }
+    }
+    .None
+}
+
+@timeout(ms: 120_000)
+test "in every order of posts, mutes and hooks an agent hears each post that is for it once, and none while it is muted" {
+    for nth in 0u64..7776 { provide { Fakes } { assert follow(nth)? == .None } }
+}

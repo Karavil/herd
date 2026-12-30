@@ -1,0 +1,28 @@
+namespace herd
+
+/// What an entry tells the other agents.
+@derive(Copy, Eq, Hash, Show, cli.Value, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Kind {
+    Claim
+    Finding
+    Warn
+    Patch
+    Done
+    Question
+}
+
+/// One line of a writer's file.
+@derive(Eq, std.Json)
+pub struct Entry {
+    ts: str
+    from: str
+    kind: Kind
+    msg: str
+    /// The agents it is for. Everyone can still read it, but only they are told. Empty when it is for all.
+    @std.Json(omit_empty)
+    to: Vec<str> = []
+    /// The files its author claims.
+    @std.Json(omit_empty)
+    files: Vec<str> = []
+}

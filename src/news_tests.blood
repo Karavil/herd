@@ -1,0 +1,61 @@
+namespace herd
+
+priv fn make_post(nth: u64, kind: Kind, is_direct: bool, length: u64) -> NumberedEntry {
+    NumberedEntry { line: nth + 1, ts: "2026-01-01T00:00:00Z", from: "w", kind, msg: "$nth.${std.text.repeat("\u{1f47a}", length)}", to: if is_direct { ["me"] } else { [] } }
+}
+
+/// What makes this choice of news wrong. `shown` are places in `entries`.
+priv fn find_fault(entries: [NumberedEntry], shown: Vec<u64>) -> Option<str> {
+    let size: u64 = 0
+    // A cut can take up to 3 bytes more, to end after a character.
+    for i in shown { size += std.num.min(entries[i].to_text().len(), MAX_POST_BYTES - 3) }
+    if shown.is_empty() || shown.len() > MAX_NEWS_POSTS || size > MAX_NEWS_BYTES { return .Some("size") }
+    for k in 1..shown.len() { if shown[k - 1] >= shown[k] { return .Some("order") } }
+    for i in 0..entries.len() {
+        if shown.contains(i) { continue }
+        for s in shown {
+            let (out, kept) = (rank_entry(entries[i]), rank_entry(entries[s]))
+            if out < kept || out == kept && i > s { return .Some("rank") }
+        }
+    }
+    .None
+}
+
+test "news is short, by time, and leaves out nothing that matters more than what it shows" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let entries: Vec<NumberedEntry> = []
+        let count = 1 + t.pick(60)
+        let longest = 1 + t.pick(400)
+        for nth in 0..count { entries.push(make_post(nth, KINDS[t.pick(6)], t.pick(8) == 0, t.pick(longest))) }
+        let shown = choose_news(entries)
+        let text = format_news("/runs/r", ["me", "jam_me"], "w:9", entries).text
+        let left_out = count - shown.len()
+        find_fault(entries, shown) is .None
+            && text.len() <= MAX_NEWS_BYTES + 200
+            && text.contains("... +$left_out more posts (run: herd read /runs/r --since w:9 --for me,jam_me)\n") == (left_out > 0)
+    }
+}
+
+test "the check of a choice of news finds a wrong one" {
+    let entries: Vec<NumberedEntry> = []
+    for nth in 0u64..30 { entries.push(make_post(nth, if nth == 3 { .Warn } else { .Finding }, nth == 1, 0)) }
+    let right = choose_news(entries)
+    assert right.len() == 20 && right[0] == 1 && right[1] == 3 && right[2] == 12
+    let newest: Vec<u64> = []
+    for i in 10u64..30 { newest.push(i) }
+    assert find_fault(entries, newest) == .Some("rank")
+    assert find_fault(entries, [1, 3, 4]) == .Some("rank")
+    assert find_fault(entries, [3, 1]) == .Some("order")
+    let all: Vec<u64> = []
+    for i in 0u64..30 { all.push(i) }
+    assert find_fault(entries, all) == .Some("size")
+    assert find_fault(entries, []) == .Some("size")
+}
+
+test "news cuts a long post between two characters and says how to read it whole" {
+    let text = format_news("/runs/r", ["me", "jam_me"], "0", [make_post(0, .Finding, false, 2000)]).text
+    let lines = std.text.lines(text)
+    assert lines.len() == 3
+    assert lines[1].ends_with("\u{1f47a} ... (cut)") && lines[1].len() < MAX_POST_BYTES && lines[1].len() > MAX_POST_BYTES - 8
+    assert lines[2] == "... whole posts (run: herd read /runs/r --since 0 --for me,jam_me)"
+}

@@ -1,0 +1,24 @@
+namespace herd
+
+/// The file of `agent` in `directory`. The name keeps every character, so that status can tell whose it is.
+pub fn find_marker(directory: str, agent: str) -> str {
+    let path = "$directory/"
+    std.enc.push_percent(mut path, agent, .Component)
+    path
+}
+
+/// The agents that have a file in `directory`, by name.
+pub fn list_markers(directory: str) -> Vec<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let files = retry_stale() { try std.sys.Fs.list(directory) } catch {
+        e => if e.kind == .NotFound { [] } else { fail explain("list", e) }
+    }
+    let agents: Vec<str> = []
+    for file in files {
+        if file.name.starts_with(".") { continue }
+        let name = ""
+        std.enc.push_percent_decode(mut name, file.name) catch { std.Malformed { .. } => continue }
+        agents.push(name)
+    }
+    agents.sort_by { a, b => a.cmp(b) }
+    agents
+}

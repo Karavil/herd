@@ -1,0 +1,63 @@
+namespace herd
+
+const LAST_SUFFIX: u64 = 999
+
+/// Makes the directory of a run in `runs` and gives its path. With `existing`, a run of that name is
+/// joined instead of a new one made beside it.
+pub fn create_run(runs: str, name: str, existing: bool) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let slug = to_slug(name)
+    if slug == "" { fail refuse("a run's name needs a letter or a digit.") }
+    std.sys.Fs.make_dir_all(runs) catch { e => fail explain("make", e) }
+    let today = std.time.format_rfc3339(std.sys.Clock.wall())[..10]
+    make_board(claim_directory(std.path.join(runs, "$today-$slug"), existing)?)?
+}
+
+/// Makes `path` a board, or leaves it one, and gives its absolute path.
+pub fn make_board(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.make_dir_all("$path/board")?
+        std.sys.Fs.make_dir_all("$path/patches")?
+        // When two do this at once, the last id stays, and an agent that saw the other hears old news again.
+        if !std.sys.Fs.exists("$path/.id")? { std.sys.Fs.write_atomic("$path/.id", "${std.sys.Clock.wall().ns}")? }
+        std.sys.Fs.resolve(path)?
+    } catch { e => fail explain("make", e) }
+}
+
+/// Tells `run` from one that was in the same place before it.
+pub fn identify_run(run: str) -> str needs { std.sys.Fs } {
+    let id: Option<str> = try std.sys.Fs.read_text("$run/.id")
+    hash_text("$run\n${id ?? ""}")
+}
+
+/// Where runs are kept.
+pub fn find_runs() -> str needs { std.sys.Env } fails { Failure } {
+    if std.sys.Env.var_non_empty("HERD_DIR") is .Some(runs) { return runs }
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail refuse("set HOME or HERD_DIR, so that runs have a place.")
+    "$home/.herd/runs"
+}
+
+/// The absolute path of `path`, through any links, also when nothing is there yet.
+pub fn find_place(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let place: Option<str> = try std.sys.Fs.resolve(path)
+    if place is .Some(place) { return place }
+    let here = std.sys.Fs.resolve(".") catch { e => fail explain("find", e) }
+    std.path.normalize(if path.starts_with("/") { path.clone() } else { "$here/$path" })
+}
+
+/// Makes `base`, or the first of `base_2`, `base_3` and so on that is free. No slug has a _, so these are
+/// never the run of another name. Two callers never get the same new directory, because only one of them
+/// can make it.
+priv fn claim_directory(base: str, existing: bool) -> str needs { std.sys.Fs } fails { Failure } {
+    for attempt in 1..=LAST_SUFFIX {
+        let path = if attempt == 1 { base.clone() } else { "${base}_$attempt" }
+        let made = try std.sys.Fs.create_dir_mode(path, 0o755)
+        match made {
+            .Ok(_) => return path
+            .Err(e) => {
+                if e.kind != .Exists { fail explain("make", e) }
+                if existing { return path }
+            }
+        }
+    }
+    fail refuse("there are already $LAST_SUFFIX runs named $base.")
+}

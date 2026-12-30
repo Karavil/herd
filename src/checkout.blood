@@ -1,0 +1,14 @@
+namespace herd
+
+/// The top of the Git checkout that this command runs in, or none outside of one.
+pub fn find_checkout() -> Option<str> needs { std.sys.Fs } {
+    let here: Option<str> = try std.sys.Fs.resolve(".")
+    let directory = here ?? return .None
+    loop {
+        let is_top: Option<bool> = try std.sys.Fs.exists(std.path.join(directory, ".git"))
+        if is_top == .Some(true) { return .Some(directory) }
+        let parent = std.path.parent(directory) catch { std.NotFound { .. } => return .None }
+        if parent == directory { return .None }
+        directory = parent
+    }
+}

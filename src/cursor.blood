@@ -1,0 +1,66 @@
+namespace herd
+
+/// How far a reader is in the file of each writer. Every writer only adds to a file of its own, so what
+/// a cursor has passed never changes, whatever the others do.
+@derive(Eq, Hash, Show)
+pub struct Cursor { marks: Vec<Mark> }
+
+@derive(Eq, Hash, Show)
+pub struct Mark {
+    writer: str
+    /// The bytes that are read, which end after a newline.
+    offset: u64
+}
+
+/// Reads `w1:812,w2:96`. "0" is the start of every file.
+pub fn Cursor.parse(text: str) -> Cursor fails { Failure } {
+    let cursor = Cursor { marks: [] }
+    if text == "" || text == "0" { return cursor }
+    for part in text.split(",") {
+        let mark = parse_mark(part) ?? fail refuse("--since takes the cursor that read printed, and '$text' is not one.")
+        cursor.advance(mark.writer, mark.offset)
+    }
+    cursor
+}
+
+priv fn parse_mark(text: str) -> Option<Mark> {
+    let pair = std.text.split_once(text, ":") catch { std.NotFound { .. } => return .None }
+    let offset = std.num.parse_u64(pair.after) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if !is_writer(pair.before) { return .None }
+    .Some(Mark { writer: pair.before, offset })
+}
+
+/// Whether `name` can be the name of a writer's file and stand in a cursor.
+pub fn is_writer(name: str) -> bool {
+    name != "" && !name.starts_with(".") && !name.contains("/") && !name.contains(":") && !name.contains(",")
+}
+
+pub fn Cursor.to_text(cursor: Cursor) -> str {
+    if cursor.marks.is_empty() { return "0" }
+    let parts: Vec<str> = []
+    for mark in cursor.marks { parts.push("${mark.writer}:${mark.offset}") }
+    std.text.join(parts, ",")
+}
+
+pub fn Cursor.get(cursor: Cursor, writer: str) -> u64 {
+    for mark in cursor.marks { if mark.writer == writer { return mark.offset } }
+    0
+}
+
+/// Moves on in the file of `writer`, and never back, because another machine can show an older file.
+pub fn Cursor.advance(mut cursor: Cursor, writer: str, offset: u64) {
+    if offset <= cursor.get(writer) { return }
+    for mark in mut cursor.marks {
+        if mark.writer == writer {
+            mark.offset = offset
+            return
+        }
+    }
+    cursor.marks.push(Mark { writer: writer.clone(), offset })
+}
+
+/// Moves on to where `other` is, for each writer that it is ahead with.
+pub fn Cursor.join(mut cursor: Cursor, other: Cursor) { for mark in other.marks { cursor.advance(mark.writer, mark.offset) } }
+
+/// Whether `cursor` is at or after `other` for every writer.
+pub fn Cursor.covers(cursor: Cursor, other: Cursor) -> bool { other.marks.all { mark => cursor.get(mark.writer) >= mark.offset } }

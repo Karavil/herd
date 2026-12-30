@@ -1,0 +1,38 @@
+{
+  "description": "Gives each agent the posts of the other agents on its herd board.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "! command -v herd >/dev/null 2>&1 || herd hook-sync --stdin || exit 1",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

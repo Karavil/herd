@@ -1,0 +1,133 @@
+namespace herd
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Claim, ClaimFile { file: u8 }, Say, Finish }
+
+/// An agent, and what its posts so far mean, told apart from the code: its last claim with files since it
+/// was last done.
+@derive(Eq, Hash, Show)
+priv struct Life { worker: Worker, holds: Option<u8>, is_done: bool }
+
+@derive(Copy)
+priv struct LifeModel { keeps_files_when_done: bool }
+
+impl verify.Model<Life, Act> for LifeModel {
+    fn init(_m: Self, mut out: Vec<Life>) { out.push(Life { worker: Worker { agent: "a", files: [] }, holds: .None, is_done: false }) }
+    fn actions(_m: Self, _s: Life, mut out: Vec<Act>) {
+        out.push(.Claim)
+        out.push(.Say)
+        out.push(.Finish)
+        for file in 0u8..2 { out.push(.ClaimFile { file }) }
+    }
+    fn step(m: Self, s: Life, act: Act) -> Option<Life> {
+        let next = s.clone()
+        match act {
+            .Claim => {
+                next.worker.follow(.Claim, [])
+                next.is_done = false
+            }
+            .ClaimFile { file } => {
+                next.worker.follow(.Claim, ["f$file"])
+                next.is_done = false
+                next.holds = .Some(file)
+            }
+            .Say => { for kind in [Kind.Finding, Kind.Warn, Kind.Patch, Kind.Question] { next.worker.follow(kind, ["other"]) } }
+            .Finish => {
+                next.worker.follow(.Done, [])
+                next.is_done = true
+                next.holds = .None
+                if m.keeps_files_when_done { next.worker.files = s.worker.files.clone() }
+            }
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: Life, mut broken: Vec<verify.FailureId>) {
+        let files: Vec<str> = if s.holds is .Some(file) { ["f$file"] } else { [] }
+        if s.worker.files != files { broken.push(.invariant("files", .Custom("not_the_last_claim"))) }
+        if s.worker.is_done != s.is_done { broken.push(.invariant("done", .Custom("wrong"))) }
+    }
+}
+
+test "in every order of posts an agent holds the files of its last claim until it is done" {
+    verify.spec<LifeModel, Life, Act>(LifeModel { keeps_files_when_done: false }).explore(.{})
+    let proof = verify.spec<LifeModel, Life, Act>(LifeModel { keeps_files_when_done: true }).try_explore(.{}).verdict
+    verify.breaks("keeps_files", proof, op: .Some("files")).assert_caught()
+}
+
+/// Whether the claim of `path` covers `file`, step by step from the file up to the top.
+priv fn covers(path: str, file: str) -> bool {
+    let at = file.clone()
+    loop {
+        if at == path || path == "." { return true }
+        at = std.path.parent(at) catch { std.NotFound { .. } => return false }
+        if at == "." || at == "" { return false }
+    }
+}
+
+test "two claims meet exactly when some file is in both" {
+    let names = ["a", "ab"]
+    let files: Vec<str> = []
+    let paths: Vec<str> = ["."]
+    for x in names {
+        paths.push(x.clone())
+        for y in names {
+            paths.push("$x/$y")
+            for z in names {
+                paths.push("$x/$y/$z")
+                files.push("$x/$y/$z")
+            }
+        }
+    }
+    let met: u64 = 0
+    for a in paths {
+        for b in paths {
+            let is_shared = false
+            for file in files { is_shared = is_shared || covers(a, file) && covers(b, file) }
+            assert do_meet(a, b) == is_shared
+            if is_shared { met += 1 }
+        }
+    }
+    assert met > paths.len() && met < paths.len() * paths.len()
+}
+
+test "a pattern counts as the directory it starts from" {
+    for (a, b, is_met) in [("src/**", "src/a/b", true), ("src/*.ts", "src/x.ts", true), ("*.ts", "src/x", true), ("src/{a,b}/x", "src/a", true), ("src/**", "srcs/x", false), ("src/a/*", "src/b/*", false), ("/abs/x", ".", false), ("/", "/abs/x", true), ("/**", "/abs/x", true), ("src/[ab].ts", "src/a.ts", true), (".", "src/x", true)] {
+        assert do_meet(a, b) == is_met && do_meet(b, a) == is_met
+    }
+}
+
+test "a claim has its paths from the top of the checkout, each once" {
+    let root = Option.Some("/repo")
+    assert clean_files(["/repo", "/repo/a//b/", "a/b", " ./c ", "", "/repository/x", "/"], root) == [".", "a/b", "c", "/repository/x", "/"]
+    assert clean_files(["/repo/a"], .None) == ["/repo/a"]
+}
+
+/// A shell in a directory of the checkout /repo.
+priv layer InCheckout: std.sys.Fs needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } { if path == "." { "/repo/packages/a" } else { std.sys.Fs.resolve(path)? } }
+    ..
+}
+
+test "status names who works on what, who claims the same, and who is muted or done" {
+    provide { Fakes, InCheckout } {
+        let run = make_run()?
+        assert ask(["status", "$run"])? == "active: 0\nmuted: none\npatches: 0\ndone: none\n"
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        let claims: Vec<Vec<str>> = [
+            ["post", "$run", "--from", "sub:1", "--files", "./packages/a/,docs/x.md", "one"]
+            ["post", "$run", "--from", "sub:2", "--kind", "claim", "--file", "/repo/packages/a/src/m.ts", "--file", "b", "two"]
+            ["post", "$run", "--from", "sub:3", "--kind", "claim", "--files", "docs/x.md", "three"]
+            ["post", "$run", "--from", "sub:3", "--kind", "done", "bye"]
+            ["post", "$run", "--from", "parent", "--kind", "question", "how"]
+        ]
+        for words in claims { let _ = ask(words.clone())? }
+        std.sys.write_text("$run/patches/a.patch", "x")?
+        let _ = ask(["mute", "$run", "sub:5"])?
+        assert ask(["status", "$run"])? == "active: 3\n    parent: no files claimed (nothing seen yet)\n    sub:1: packages/a, docs/x.md (nothing seen yet)\n    sub:2: packages/a/src/m.ts, b (nothing seen yet)\nOVERLAP: sub:1 claims packages/a, and sub:2 claims packages/a/src/m.ts\nmuted: sub:5\npatches: 1\ndone: sub:3\n"
+        let status = std.json.Cursor.new(ask(["status", "$run", "--json"])?)
+        assert status.field("overlaps")?.index(0)?.field("second")?.field("file")?.as_str()? == "packages/a/src/m.ts"
+        assert ask(["read", "$run", "--from", "sub:3", "--kind", "claim"])?.contains("sub:3 claim: three\n    files: docs/x.md\n")
+        let _ = ask(["post", "$run", "--from", "sub:1", "--kind", "claim", "--files", "docs", "moved"])?
+        assert !ask(["status", "$run"])?.contains("OVERLAP")
+    }
+}

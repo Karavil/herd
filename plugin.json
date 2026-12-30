@@ -1,0 +1,10 @@
+{
+  "name": "herd",
+  "version": "0.1.0",
+  "description": "A shared board for parallel coding agents: each agent is told what the others have posted since its last tool call.",
+  "extensions": {
+    "ai.capy": {
+      "hooks": "./hooks.ts"
+    }
+  }
+}

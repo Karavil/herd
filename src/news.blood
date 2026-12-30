@@ -1,0 +1,64 @@
+namespace herd
+
+/// The most that one hook adds to what an agent reads, beside a line above and a line below.
+const MAX_NEWS_POSTS: u64 = 20
+const MAX_NEWS_BYTES: u64 = 3600
+/// So that a few long posts cannot push out all others.
+const MAX_POST_BYTES: u64 = 1200
+const CUT: str = " ... (cut)\n"
+
+pub struct News {
+    text: str
+    /// How many entries the text only counts.
+    left_out: u64
+}
+
+/// What to tell the agent of these `names` about `entries`, which are by time and came after `since`. When they do not
+/// all fit, the ones that matter most are kept, and the last line says how to read the others.
+pub fn format_news(run: str, names: Vec<str>, since: str, entries: [NumberedEntry]) -> News {
+    if entries.len() == 0 { return News { text: "", left_out: 0 } }
+    let shown = choose_news(entries)
+    let text = "New on the herd board $run, where you are ${names[0]}:\n"
+    let is_any_cut = false
+    for i in shown {
+        let post = cut_post(entries[i].to_text())
+        is_any_cut = is_any_cut || post.ends_with(CUT)
+        text.push(post)
+    }
+    let left_out = entries.len() - shown.len()
+    let command = "herd read ${quote_word(run)} --since $since --for ${quote_word(std.text.join(names, ","))}"
+    if left_out > 0 {
+        text.push("... +$left_out more posts (run: $command)\n")
+    } else if is_any_cut {
+        text.push("... whole posts (run: $command)\n")
+    }
+    News { text, left_out }
+}
+
+/// The places in `entries` of those to show, oldest first. No entry that is left out matters more than one
+/// that is shown, and between equals the newer one is shown.
+pub fn choose_news(entries: [NumberedEntry]) -> Vec<u64> {
+    let ranking: Vec<u64> = []
+    for i in 0..entries.len() { ranking.push(entries.len() - 1 - i) }
+    ranking.sort_by_key { i => rank_entry(entries[i]) }
+    let shown: Vec<u64> = []
+    let size: u64 = 0
+    for i in ranking {
+        size += cut_post(entries[i].to_text()).len()
+        if shown.len() == MAX_NEWS_POSTS || size > MAX_NEWS_BYTES { break }
+        shown.push(i)
+    }
+    shown.sort_by_key { i => i }
+    shown
+}
+
+/// How soon an agent has to know of the entry, soonest first.
+pub fn rank_entry(e: NumberedEntry) -> u64 {
+    if !e.to.is_empty() { return 0 }
+    if e.kind == .Warn || e.kind == .Patch { 1 } else { 2 }
+}
+
+priv fn cut_post(post: str) -> str {
+    if post.len() <= MAX_POST_BYTES { return post.clone() }
+    "${post[..post.floor_char_boundary(MAX_POST_BYTES - CUT.len())]}$CUT"
+}

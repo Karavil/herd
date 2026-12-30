@@ -1,0 +1,95 @@
+namespace herd
+
+/// The agent at the root of a tree. A subagent is `sub:<path>`, such as sub:2.1.
+pub const PARENT: str = "parent"
+
+/// A name becomes part of a file name, where each byte can take three.
+pub const MAX_NAME_BYTES: u64 = 72
+
+/// Refuses a name that no agent can have, so that a mistake in a command is not taken for an agent. A comma
+/// stands between names, so a name with one could post and never be told anything. Files that are not an
+/// agent's start with a dot.
+pub fn check_agent(option: str, name: str) fails { Failure } {
+    let is_name = name.trim() == name && name != "" && !name.starts_with(".") && name.len() <= MAX_NAME_BYTES
+    for byte in std.bytes.of_str(name) { is_name = is_name && byte >= ' ' && byte != ',' && byte != 127 }
+    if !is_name { fail refuse("$option takes the name of an agent, such as parent or sub:1, and '$name' is not one.") }
+}
+
+/// All names of an agent, as entries can have them: the one it posts under, and the id of its own thread.
+/// `path` is its path when it is a subagent, such as 2.1.
+pub fn name_agent(thread: str, path: Option<str>) -> Vec<str> {
+    [if path is .Some(own) { "sub:$own" } else { PARENT }, thread.clone()]
+}
+
+/// The agents that `option` lists, each once.
+pub fn read_names(option: str, listed: [str]) -> Vec<str> fails { Failure } {
+    let names: Vec<str> = []
+    for item in listed {
+        let name = item.trim()
+        check_agent(option, name)?
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+/// The names of the agent that runs this command, the one it posts under first. When this machine runs
+/// several, nothing says which of them is asking, and a guess would post as another agent.
+pub fn find_agent(option: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let agents = find_agents()?
+    if agents.is_empty() { fail refuse("nothing here says which agent this is, so $option has to, as in $option parent.") }
+    if agents.len() > 1 { fail refuse("${std.text.join(agents.map { names => names[0].clone() }, ", ")} all run on this machine, so say which one you are with $option.") }
+    agents[0].clone()
+}
+
+/// Whether the agent called `name` can be the one that runs this command. It can when nothing says who does.
+pub fn is_here(name: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let agents = find_agents()?
+    agents.is_empty() || agents.any { names => names.contains(name) }
+}
+
+/// `names`, and the other names that this machine knows for the same agent.
+pub fn add_aliases(names: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let all = names.clone()
+    for agent in find_agents()? {
+        if !agent.any({ name => names.contains(name) }) { continue }
+        for name in agent { if !all.contains(name) { all.push(name.clone()) } }
+    }
+    all
+}
+
+/// Tells the commands on this machine that a session of `thread` has started here.
+pub fn remember_thread(thread: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.make_dir_all(find_state())?
+        std.sys.Fs.write_atomic(find_thread_file(), "$thread\n")?
+    } catch { e => fail explain("write", e) }
+}
+
+/// Tells the commands on this machine that it runs the agent of these `names` in `thread`.
+pub fn remember_agent(thread: str, names: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let state = find_state()
+    std.sys.Fs.make_dir_all("$state/agents") catch { e => fail explain("make", e) }
+    std.sys.Fs.with_lock("$state/agents/.lock", .Exclusive) {
+        let agents = read_agents(thread)
+        if agents.contains(names) { return }
+        agents.push(names.clone())
+        let lines = agents.map { names => std.text.join(names, ",") }
+        std.sys.Fs.write_atomic(find_agents_file(thread), "${std.text.join(lines, "\n")}\n")?
+    } catch { e => fail explain("write", e) }
+}
+
+/// The agents that this command can be: the one its shell names, or those of its thread on this machine.
+priv fn find_agents() -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    if find_shell_agent()? is .Some(names) { return [names] }
+    if find_thread(.None)? is .Some(thread) { read_agents(thread) } else { [] }
+}
+
+/// The agents of `thread` on this machine, one a line, each with all its names as --for takes them.
+pub fn read_agents(thread: str) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(find_agents_file(thread))
+    let agents: Vec<Vec<str>> = []
+    for line in std.text.lines(text ?? "") { if line.trim() != "" { agents.push(line.split(",")) } }
+    agents
+}
+
+priv fn find_agents_file(thread: str) -> str needs { std.sys.Env } { "${find_state()}/agents/$thread" }

@@ -1,0 +1,95 @@
+namespace herd
+
+/// The agent a hook runs for, and what it runs for.
+pub struct Call {
+    root_thread: str
+    thread: str
+    /// The agent's path when it is a subagent, such as 2.1.
+    subagent: Option<str> = .None
+    is_session_start: bool = false
+    /// The name of the event when the answer has to be JSON.
+    event: Option<str> = .None
+}
+
+/// The part that matters here of what Claude Code and Codex tell a hook on standard input.
+@derive(std.Json)
+priv struct HookEvent {
+    hook_event_name: str
+    /// The root thread, also in a subagent.
+    session_id: str
+    /// Only in a subagent.
+    agent_id: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Answer {
+    @std.Json(rename: "hookSpecificOutput")
+    output: Output
+}
+
+@derive(std.Json)
+priv struct Output {
+    @std.Json(rename: "hookEventName")
+    event: str
+    @std.Json(rename: "additionalContext")
+    context: str
+}
+
+pub fn read_call(text: str) -> Call fails { Failure } {
+    let event = std.json.decode<HookEvent>(text) catch { std.json.Bad { .. } => fail refuse("standard input is not the JSON that a hook gets.") }
+    Call {
+        root_thread: event.session_id.clone()
+        thread: (event.agent_id ?? event.session_id).clone()
+        subagent: event.agent_id.clone()
+        is_session_start: event.hook_event_name == "SessionStart" || event.hook_event_name == "SubagentStart"
+        event: .Some(event.hook_event_name.clone())
+    }
+}
+
+/// Prints what the other agents of the run have posted for this agent since the last call, and then
+/// remembers it. Calls at the same time wait for each other, so no entry comes twice. A muted agent gets
+/// nothing, and what it missed once it is no longer muted. At the start of a session, and at the first call in
+/// a run, any agent is told of the board and of its own name there.
+pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let .Some(run) = find_run(runs, call.root_thread)? else { return }
+    if !is_there("$run/board")? { return }
+    let names = name_agent(call.thread, call.subagent)
+    let cursors = "${find_state()}/cursors"
+    std.sys.Fs.make_dir_all(cursors) catch { e => fail explain("make", e) }
+    // How far this agent is in this run.
+    let state = "$cursors/${call.thread}-${identify_run(run)}"
+    std.sys.Fs.with_lock("$state.lock", .Exclusive) {
+        let saved: Option<str> = try std.sys.Fs.read_text(state)
+        let is_first = saved is .None
+        // The hook that starts an agent can have missed it, and then nothing else says that it runs here.
+        if is_first { remember_agent(call.root_thread, names)? }
+        let greeting = if call.is_session_start || is_first { greet(run, names[0], read_agents(call.root_thread).len() > 1) } else { "" }
+        let since = saved ?? "0"
+        if is_first { std.sys.Fs.write_atomic(state, since)? }
+        if is_muted(run, names)? {
+            std.sys.Stdio.write_out(call.frame(greeting))?
+            return
+        }
+        let found = read_entries(run, Cursor.parse(since)?, Wanted.for_agent(names))?
+        let news = format_news(run, names, since, found.entries)
+        std.sys.Stdio.write_out(call.frame("$greeting${news.text}"))?
+        if found.next_cursor != since {
+            std.sys.Fs.write_atomic(state, found.next_cursor)?
+            let _ = record_seen(run, names, Cursor.parse(since)?, Cursor.parse(found.next_cursor)?, news.left_out)
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail explain("use", std.sys.IoError { kind, path })
+        Failure { error, message, path } => fail Failure { error, message, path }
+    }
+}
+
+/// Agents that share a machine have to say who they are, and only this tells some of them.
+priv fn greet(run: str, name: str, is_shared: bool) -> str {
+    let hint = if is_shared { " Post with: herd post ${quote_word(run)} --from ${quote_word(name)} <message>" } else { "" }
+    "Herd board: $run. You are $name on it.$hint\n"
+}
+
+priv fn Call.frame(call: Call, text: str) -> str {
+    if text == "" { return "" }
+    if call.event is .Some(event) { "${std.json.encode(Answer { output: Output { event: event.clone(), context: text.clone() } })}\n" } else { text.clone() }
+}

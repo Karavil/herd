@@ -1,0 +1,25 @@
+namespace herd
+
+@derive(std.Json)
+pub struct PatchFile {
+    path: str
+    bytes: u64
+    modified: str
+}
+
+/// The `*.patch` files of `run` by name.
+pub fn list_patches(run: str) -> Vec<PatchFile> needs { std.sys.Fs } fails { Failure } {
+    try {
+        let directory = std.sys.Fs.resolve("$run/patches")?
+        let patches: Vec<PatchFile> = []
+        for entry in std.sys.Fs.list(directory)? {
+            if !entry.name.ends_with(".patch") { continue }
+            let path = std.path.join(directory, entry.name)
+            let stat = std.sys.Fs.stat(path)?
+            if stat.kind != .File { continue }
+            patches.push(PatchFile { path, bytes: stat.len, modified: std.time.format_rfc3339(stat.modified) })
+        }
+        patches.sort_by { a, b => a.path.cmp(b.path) }
+        patches
+    } catch { e => fail explain("list", e) }
+}
