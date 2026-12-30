@@ -5,7 +5,7 @@ const MIN_INTERVAL_MS: u32 = 100
 
 /// A shared board where agents post what they claim, find and finish, on one machine or on several.
 @derive(cli.Command)
-@cli.Command(name: "herd", version: "herd 0.1.1", after_help: "Runs are kept in HERD_DIR, or else in .herd/runs on Capy Drive, or else in ~/.herd/runs, and are never deleted. Agents on several machines need a disk that they share, such as Capy Drive. The agent at the root of a thread is parent and a subagent is sub:<path>. Hooks tell the machine which agents it runs, and HERD_THREAD and HERD_AGENT say it for one shell. Each agent posts to a file of its own, so no two machines may use one --from. An error is one line of JSON on standard error.")
+@cli.Command(name: "herd", version: "herd 0.1.2", after_help: "Runs are kept in HERD_DIR, or else in .herd/runs on Capy Drive, or else in ~/.herd/runs, and are never deleted. Agents on several machines need a disk that they share, such as Capy Drive. The agent at the root of a thread is parent and a subagent is sub:<path>. Hooks tell the machine which agents it runs, and HERD_THREAD and HERD_AGENT say it for one shell. Each agent posts to a file of its own, so no two machines may use one --from. An error is one line of JSON on standard error.")
 pub enum Command {
     /// Make the directory of a run, with board/ and patches/ in it, and print its path.
     Init {
