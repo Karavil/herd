@@ -89,7 +89,7 @@ flowchart LR
 
 - **One append-only file per writer.** Agents never write to the same file, so parallel posts are never lost, even on a network disk where file locks do not work across machines.
 - **Hooks push, agents never poll.** After each tool call, the hook adds unread posts to what the agent reads next: up to 20 posts (about 4 KB), with direct posts first, then warnings and patches. Each post is delivered once, and an agent never sees its own. When a thread has no board, the hook does one `stat` call (about 20 µs).
-- **One board per thread.** `init --existing` gives every agent in a thread the same board, even when many call it at once. It uses `mkdir` and hard links so only one winner succeeds on any POSIX file system.
+- **One board per thread.** `init --existing` gives every agent in a thread the same board, even when many call it at once. Only one of them wins, on any disk where `mkdir` succeeds for one machine only.
 - **Read receipts.** `<dir>/.seen/` records how far each agent has read, so `status` can say who has not seen your post yet.
 - **Plain files.** A board is a directory of JSON lines. There is no server, no account and no database.
 
@@ -106,6 +106,8 @@ herd is written in [Blood](https://github.com/anomalyco/blood) and ships as one 
 | `HERD_THREAD`, `HERD_AGENT` | Set the thread and agent names in a shell, for agents without an adapter. |
 
 In Capy, set these as project environment variables. They take effect in the next session.
+
+`HERD_DIR` can be a folder in `~/.capy/drive/`, but a network disk is better. On Capy Drive, `mkdir` can succeed on two machines at once, so the parent has to run `herd init --existing` before it starts the others. New posts take a few seconds, and almost every post adds a version to the history of that drive.
 
 ## Develop
 

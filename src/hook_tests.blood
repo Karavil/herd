@@ -57,7 +57,7 @@ test "a hook refuses a link that holds no run, and an id that is a path" {
         std.sys.Fs.make_dir_all("/secret/board")?
         write_entry("/secret", "w1", "2026-01-01T00:00:01Z", "x")?
         for link in ["/", "/secret/", "/a/../secret", "../secret", "..", ".by-thread", "a\nb", ""] {
-            std.sys.write_text("/runs/.by-thread/jam_root", link)?
+            std.sys.write_text("/runs/.by-thread/jam_root", "$link\n")?
             assert ask(HOOK.split(" "))? == "1 bad_link"
         }
         for line in ["hook-sync --root-thread ../x --thread a", "hook-sync --root-thread a --thread ../x", "hook-sync --root-thread a --thread b --subagent 1,2", "hook-sync --thread a", "hook-sync --root-thread a"] {

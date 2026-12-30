@@ -219,3 +219,64 @@ test "processes that open and close the board of a thread at once leave one boar
         }
     }
 }
+
+/// A disk that has no hard links, and says so as FAT does with /fat. With /full, it has no room for the text of a link.
+priv layer NoLinkFs: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(r#from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(if std.sys.Fs.exists("/fat")? { .NotPermitted } else { .Other { code: std.os.ENOTSUP } }, to.display_safe())
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/full")? && std.sys.Fs.exists(LINK)? { fail std.sys.io(.Other { code: 28 }, "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "a disk without hard links gets the same link, which nothing replaces" {
+    provide { Fakes, NoLinkFs } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        assert ask("init mine --existing --thread jam_root".split(" "))? == "/runs/1970-01-01-mine\n"
+        assert std.sys.Fs.read_text(LINK)? == "1970-01-01-mine\n" && list_links()? == ["jam_root"]
+        assert ask("init other --existing --thread jam_root".split(" "))? == "/runs/1970-01-01-mine\n"
+        std.sys.write_text("/next", "1970-01-01-other\n")?
+        assert !publish_link("/next", LINK)?
+        assert std.sys.Fs.read_text(LINK)? == "1970-01-01-mine\n"
+        assert ask("close /runs/1970-01-01-mine --thread jam_root".split(" "))?.starts_with("Closed")
+        assert list_links()?.is_empty()
+        std.sys.write_text("/fat", "")?
+        assert ask("init mine --existing --thread jam_root".split(" "))? == "/runs/1970-01-01-mine\n"
+        assert std.sys.Fs.read_text(LINK)? == "1970-01-01-mine\n"
+    }
+}
+
+test "an empty link from a copy that died is no link, and the next init makes it again" {
+    provide { Fakes, NoLinkFs } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.Fs.make_dir_all("/runs/.by-thread")?
+        std.sys.write_text(LINK, "")?
+        assert ask("hook-sync --root-thread jam_root --thread jam_root".split(" "))? == ""
+        assert ask("init mine --existing --thread jam_root".split(" "))? == "/runs/1970-01-01-mine\n"
+        assert std.sys.Fs.read_text(LINK)? == "1970-01-01-mine\n" && list_links()? == ["jam_root"]
+    }
+}
+
+test "a link that could not be written whole does not stay" {
+    provide { Fakes, NoLinkFs } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        std.sys.write_text("/full", "")?
+        assert ask("init mine --existing --thread jam_root".split(" "))? == "1 file_failed"
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("could not write $LINK: ")
+        assert list_links()?.is_empty()
+    }
+}
+
+test "a link that is still being copied leads nowhere, also when its first part is the name of a run" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let _ = ask("init mine --thread jam_other".split(" "))?
+        std.sys.write_text(LINK, "1970-01-01-mine")?
+        assert ask("hook-sync --root-thread jam_root --thread jam_root".split(" "))? == "1 bad_link"
+        std.sys.write_text(LINK, "1970-01-01-mine\n")?
+        assert ask("hook-sync --root-thread jam_root --thread jam_root".split(" "))?.starts_with("Herd board: /runs/1970-01-01-mine.")
+    }
+}

@@ -2,6 +2,8 @@ namespace herd
 
 const MAX_WAITS: u64 = 50
 const WAIT: std.time.Duration = std.time.Duration { ns: 100_000_000 }
+const MAX_READS: u64 = 5
+const READ_WAIT: std.time.Duration = std.time.Duration { ns: 20_000_000 }
 
 /// The file that leads from a thread to its run, where a hook in any agent of that thread finds it.
 priv fn name_link(runs: str, thread: str) -> str { "$runs/.by-thread/$thread" }
@@ -40,7 +42,7 @@ pub fn join_run(runs: str, slug: str, thread: str) -> str needs { std.sys.Clock,
 /// The run of `thread`, or none when it has none. A link that does not hold a run is refused.
 pub fn find_run(runs: str, thread: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     let link = name_link(runs, thread)
-    let bytes = retry_stale() { try std.sys.Fs.read(link) } catch {
+    let bytes = read_whole(link) catch {
         e => if e.kind == .NotFound { return .None } else { fail explain("read", e) }
     }
     .Some(locate_run(runs, read_name(link, bytes)?))
@@ -122,22 +124,53 @@ priv fn take_turn(turn: str, link: str, held: str) needs { std.sys.Clock, std.sy
 /// Moves the link to `held` and gives the name in it, or none when there is no link.
 priv fn take_link(link: str, held: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     std.sys.Fs.rename(link, held) catch { e => if e.kind == .NotFound { return .None } else { fail explain("move", e) } }
-    let bytes = retry_stale() { try std.sys.Fs.read(held) } catch { e => fail explain("read", e) }
+    let bytes = read_whole(held) catch { e => if e.kind == .NotFound { return .None } else { fail explain("read", e) } }
     .Some(read_name(link, bytes)?)
 }
 
-/// Makes `file` the link too, and says whether it did. A hard link never replaces one. So when someone took
-/// this turn away because it seemed dead, the link that another command has made since stays.
+/// Makes `file` the link too, and says whether it did. It never replaces one. So when someone took this turn
+/// away because it seemed dead, the link that another command has made since stays. A disk that has no hard
+/// links gets a new file with the same text.
 priv fn publish_link(file: str, link: str) -> bool needs { std.sys.Fs } fails { Failure } {
     std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(link)) catch {
-        e => if e.kind == .Exists { return false } else { fail explain("write", e) }
+        e => {
+            if e.kind == .Exists { return false }
+            let is_without = e.kind == .NotPermitted || e.kind is .Other { code } && (code == std.os.ENOTSUP || code == std.os.EXDEV || code == std.os.ENOSYS)
+            if !is_without { fail explain("write", e) }
+            copy_link(file, link) catch { e => if e.kind == .Exists { return false } else { fail explain("write", e.with_path(link)) } }
+        }
     }
     true
 }
 
+/// Fails with Exists when there is a link. One that it began and could not finish does not stay.
+priv fn copy_link(file: str, link: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read(file)?
+    let new = std.sys.Fs.open(link, .CreateNew)?
+    let written = try std.sys.Fs.write_all(new, text)
+    let closed = try std.sys.Fs.close(move new)
+    if written is .Err(_) || closed is .Err(_) { std.sys.Fs.remove(link)? }
+    written?
+    closed?
+}
+
+/// The bytes of a link. One that is still being copied has no newline at its end yet, so this waits for it. One that
+/// stays empty is from a copy that died, and counts as no link, so that the next init can make it again.
+priv fn read_whole(link: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..MAX_READS {
+        let bytes = retry_stale() { try std.sys.Fs.read(link) }?
+        if bytes.len() > 0 && bytes[bytes.len() - 1] == '\n' { return bytes }
+        std.sys.Clock.sleep(READ_WAIT)
+    }
+    let bytes = retry_stale() { try std.sys.Fs.read(link) }?
+    if bytes.is_empty() { fail std.sys.io(.NotFound, link) }
+    bytes
+}
+
 priv fn read_name(link: str, bytes: Vec<u8>) -> str fails { Failure } {
-    let run = (bytes.to_str() ?? "").trim()
-    check_run_name(run, link)?
+    let text = bytes.to_str() ?? ""
+    let run = text.trim()
+    check_run_name(if text.ends_with("\n") { run } else { "" }, link)?
     run
 }
 
