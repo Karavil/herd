@@ -23,7 +23,7 @@ export function skipNudges(ctx: Context): void {
 /** The hint for the start of a thread that has no board. Once per root thread. */
 export function nudgeAtStart(ctx: Context, { nudgeMode, command }: Session): string {
   if (ctx.subagentPath !== undefined || !isOn("init", nudgeMode) || !claimNudge(ctx, "init")) return "";
-  return `For work with independent parts, rival causes, or a risky design, start parallel subagents early. With 3 or more writers, share a board: run="$(${command} init --existing)", and give each writer that path. Post pointers, never secrets.\n`;
+  return `For work with independent parts, rival causes, or a risky design, start parallel subagents early. For 3 or more writers, open a shared board before you start them: run="$(${command} init --existing)", and give each writer that path, also on separate machines. Post pointers, never secrets.\n`;
 }
 
 /** Counts a tool call that works in the repository, and gives the hint when an agent has made several alone. Once per root thread. */
@@ -35,7 +35,7 @@ export function nudgeAfterWork(ctx: Context, { nudgeMode, command }: Session): s
   appendFileSync(calls, ".");
   const count = statSync(calls).size;
   if (count < CALLS_BEFORE_NUDGE || hasHelper(ctx) || !claimNudge(ctx, "after_tool")) return "";
-  return `${count} tool calls in this repository so far, with no board and no helpers on this machine. If the work has independent parts, rival causes, or needs a second look, start subagents now, and share a board: run="$(${command} init --existing)". Ignore this for a small edit.\n`;
+  return `${count} tool calls in this repository so far, with no board and no helpers on this machine. If the work has independent parts, rival causes, or needs a second look, open a shared board first, run="$(${command} init --existing)", and then start subagents and give each of them that path. Ignore this for a small edit.\n`;
 }
 
 function hasHelper({ rootThreadId, threadId }: Context): boolean {

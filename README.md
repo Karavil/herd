@@ -22,7 +22,7 @@ A group of capybaras is a herd.
 
 ### Capy
 
-**[Add herd to Capy](https://capy.ai/settings/mcp?github=https://github.com/Karavil/herd)**, then start a new thread. The plugin includes herd, so there is nothing else to install.
+**[Add herd to Capy](https://capy.ai/settings/mcp?github=https://github.com/Karavil/herd)**, then start a new thread. The plugin includes herd and keeps boards on Capy Drive, so there is nothing else to install, and subagents on separate machines share a board without setup.
 
 Next, paste [CAPTAIN_PROMPT.md](CAPTAIN_PROMPT.md) to your Captain to add herd to your repo's `AGENTS.md`.
 
@@ -109,13 +109,15 @@ herd is written in [Blood](https://github.com/anomalyco/blood) and ships as one 
 
 | Variable | Effect |
 |---|---|
-| `HERD_DIR` | Where boards are kept. The default is `~/.herd/runs`. When subagents run on separate machines, point it at a disk that all of them mount. |
+| `HERD_DIR` | Where boards are kept. The default in Capy is Capy Drive, so subagents on separate machines share a board without setup. Elsewhere it is `~/.herd/runs`. |
 | `HERD_NUDGE_MODE` | Controls when the Capy plugin suggests parallel subagents: at the start of a thread (`init`), after 5 tool calls in the repository without a board or a helper (`after_tool`), `both` (default), or `off`. |
 | `HERD_THREAD`, `HERD_AGENT` | Set the thread and agent names in a shell, for agents without an adapter. |
 
 In Capy, set these as project environment variables. They take effect in the next session.
 
-`HERD_DIR` can be a folder in `~/.capy/drive/`, but a network disk is better. On Capy Drive, `mkdir` can succeed on two machines at once, so the parent has to run `herd init --existing` before it starts the others. New posts take a few seconds, and almost every post adds a version to the history of that drive.
+On Capy Drive, boards are in `.herd/runs` on your organization's drive, where its members can read them. Without that drive, herd uses the project's drive, and then your personal ones. For a private board, set `HERD_DIR` to the full path of a folder in your personal drive.
+
+The parent has to run `herd init --existing` before it starts the others, because on Capy Drive `mkdir` can succeed on two machines at once. New posts take a few seconds, and almost every post adds a version to the history of that drive. If all your machines mount a network disk, `HERD_DIR` on it is faster.
 
 ## Develop
 

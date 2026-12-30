@@ -1,7 +1,7 @@
 // Runs what the adapters ship against a real herd binary, and install.sh against a release on localhost.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import plugin from "../adapters/opencode/src/index.ts";
 import { BINARY, RELEASE, REPO, herd, makeHome, run, runWhileServing, startRelease } from "./support.mjs";
@@ -24,7 +24,7 @@ test("every manifest says herd 0.1.1", () => {
     assert.deepEqual([name, version], ["herd", "0.1.1"], file);
   }
   assert.equal(readJson("adapters/opencode/package.json").version, "0.1.1");
-  assert.match(readText("install.sh"), /^version=0\.1\.1$/m);
+  assert.match(readText("install.sh"), /^version=0\.1\.2$/m);
   assert.equal(run(BINARY, ["--version"]).stdout, "herd 0.1.1\n");
 });
 
@@ -170,6 +170,18 @@ describe("OpenCode plugin", () => {
       assert.match(JSON.stringify(await host.runTool("ses_root")), /out.*sub:ses_grandchild finding: found it/);
       assert.doesNotMatch(JSON.stringify(await host.runTool("ses_root")), /found it/);
       assert.doesNotMatch(JSON.stringify(await host.runTool("ses_grandchild")), /found it/);
+    });
+
+    test("OpenCode " + version + ": posts arrive from a board on Capy Drive", async (context) => {
+      const { env } = useHome(context);
+      const drive = join(env.HOME, ".capy/drive/org-a");
+      mkdirSync(drive, { recursive: true });
+      const host = await start();
+      const board = herd({ ...env, HERD_THREAD: "ses_root" }, "init", "work");
+      assert.equal(dirname(board), join(drive, ".herd/runs"));
+      await host.runTool("ses_root");
+      herd(env, "post", board, "found it", "--from", "sub:x");
+      assert.match(JSON.stringify(await host.runTool("ses_root")), /sub:x finding: found it/);
     });
 
     test("OpenCode " + version + ": a shell gets the root thread and the names of its agent", async (context) => {

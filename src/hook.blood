@@ -52,7 +52,7 @@ pub fn read_call(text: str) -> Call fails { Failure } {
 /// a run, any agent is told of the board and of its own name there.
 pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
     let .Some(run) = find_run(runs, call.root_thread)? else { return }
-    if !is_there("$run/board")? { return }
+    if !open_board(run)? { return }
     let names = name_agent(call.thread, call.subagent)
     let cursors = "${find_state()}/cursors"
     std.sys.Fs.make_dir_all(cursors) catch { e => fail explain("make", e) }

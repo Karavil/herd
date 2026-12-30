@@ -693,3 +693,107 @@ test("16. agents that all run herd init --existing at once share one board", asy
   await post(agents[3], run, "sub:3", "hello");
   assert.deepEqual(readPosts(await agents[5].useTool()), ["sub:3 finding: hello"]);
 });
+
+test("17. with no HERD_DIR, the program, the plugin and the OpenCode adapter keep runs in the same place", async (t) => {
+  const copies = ["src/plugin/runs.ts", "adapters/opencode/src/runs.ts"].map((file) => join(repo, file));
+  const [ours, theirs] = await Promise.all(copies.map((file) => import(pathToFileURL(file).href)));
+  assert.equal(fs.readFileSync(copies[0], "utf8"), fs.readFileSync(copies[1], "utf8"));
+  const program = await makeSwarm().addAgent(undefined, { profile: "" });
+  await program.start();
+  // A name that ends in ! is a drive that nobody can write to, and one that ends in ~ is a file.
+  const layouts = [
+    [["org-b", "org-a", "project-a", "project-user-a", "user-a"], "org-a"],
+    [["org-a!", "org-b", "project-a"], "org-b"],
+    [["org-a~", "org-b!", "project-b", "project-a", "project-user-a"], "project-a"],
+    [["project-user-a", "project-z", "user-a"], "project-z"],
+    [["project-a!", "project-user-b", "project-user-a", "user-a"], "project-user-a"],
+    [["project-user-a!", "user-b", "user-a", "captain-a"], "user-a"],
+    [["org-B", "org-a", "org-1"], "org-1"],
+    [["captain-a", "automation-a", "organization", "user-a!"], undefined],
+    [[], undefined],
+    [undefined, undefined],
+  ];
+  for (const [names, chosen] of layouts) {
+    await t.test(JSON.stringify(names) + " gives " + (chosen ?? "the home directory"), async () => {
+      const home = fs.mkdtempSync(join(scratch, "home-"));
+      const drives = join(home, ".capy/drive");
+      if (names !== undefined) fs.mkdirSync(drives, { recursive: true });
+      for (const name of names ?? []) {
+        const path = join(drives, name.replace(/[!~]$/, ""));
+        if (name.endsWith("~")) fs.writeFileSync(path, "");
+        else fs.mkdirSync(path, { mode: name.endsWith("!") ? 0o500 : 0o700 });
+      }
+      const expected = join(chosen === undefined ? home : join(drives, chosen), ".herd/runs");
+      process.env.HOME = home;
+      assert.deepEqual([ours.findRuns(), theirs.findRuns()], [expected, expected]);
+      assert.deepEqual(names === undefined ? [] : fs.readdirSync(drives, { recursive: true }).filter((name) => name.includes(".herd")), []);
+      const env = { HOME: home, HERD_DIR: "" };
+      const { stdout, stderr } = await spawnProgram(program.program, ["init", "place"], { env });
+      assert.equal(dirname(stdout.trim()), expected, stderr);
+      const elsewhere = join(home, "elsewhere");
+      assert.equal(dirname((await spawnProgram(program.program, ["init", "place"], { env: { ...env, HERD_DIR: elsewhere } })).stdout.trim()), elsewhere);
+    });
+  }
+});
+
+test("18. agents on machines of their own share the board on Capy Drive with no HERD_DIR", async (t) => {
+  /** A drive that every home of this swarm has, as every machine of a thread does. */
+  const makeDrive = () => {
+    const swarm = makeSwarm();
+    const drives = join(swarm.directory, "drive");
+    fs.mkdirSync(join(drives, "org-a"), { recursive: true });
+    const addAgent = (path, { isMounted = true, profile = "export HERD_NUDGE_MODE=off" } = {}) => {
+      const agent = swarm.addAgent(path, { profile });
+      const mount = () => {
+        fs.mkdirSync(join(agent.home, ".capy"));
+        fs.symlinkSync(drives, join(agent.home, ".capy/drive"));
+      };
+      if (isMounted) mount();
+      return { ...agent, mount };
+    };
+    return { ...swarm, runs: join(drives, "org-a/.herd/runs"), addAgent };
+  };
+  const readHerdDir = (agent) => JSON.parse(fs.readFileSync(join(agent.pluginDataDir, "threads", agent.ctx.threadId + ".json"), "utf8")).herdDir;
+
+  await t.test("a post reaches the other machine, whose join leaves the link alone", async () => {
+    const { runs, addAgent } = makeDrive();
+    const parent = addAgent();
+    const one = addAgent("1");
+    for (const agent of [parent, one]) {
+      await agent.start();
+      assert.equal(readHerdDir(agent), join(agent.home, ".capy/drive/org-a/.herd/runs"));
+    }
+    assert.equal(fs.existsSync(join(runs, "..")), false);
+    const run = (await parent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), runs);
+    for (const name of ["board", "patches"]) fs.rmdirSync(join(run, name));
+    const link = join(runs, ".by-thread/jam_root");
+    const before = fs.statSync(link, { bigint: true });
+    assert.equal((await one.type("herd init --existing")).stdout.trim(), run);
+    const after = fs.statSync(link, { bigint: true });
+    assert.deepEqual([after.ino, after.ctimeNs], [before.ino, before.ctimeNs]);
+    assert.equal((await parent.type("herd post " + run + " hello")).stderr, "");
+    assert.deepEqual(readPosts(await one.useTool()), ["parent finding: hello"]);
+    assert.equal(fs.existsSync(join(one.home, ".herd/runs")), false);
+  });
+  await t.test("HERD_DIR wins over the drive", async () => {
+    const { logs, runs, addAgent } = makeDrive();
+    const agent = addAgent(undefined, { profile: "export HERD_NUDGE_MODE=off HERD_DIR='" + logs + "'" });
+    await agent.start();
+    assert.equal(readHerdDir(agent), logs);
+    const run = (await agent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), logs);
+    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal(fs.existsSync(runs), false);
+  });
+  await t.test("a session that started before the drive was there finds it", async () => {
+    const { runs, addAgent } = makeDrive();
+    const agent = addAgent(undefined, { isMounted: false });
+    await agent.start();
+    assert.equal(readHerdDir(agent), "");
+    agent.mount();
+    const run = (await agent.type("herd init --existing")).stdout.trim();
+    assert.equal(dirname(run), runs);
+    assert.match((await agent.useTool()).context, /^Herd board: .*\/org-a\/\.herd\/runs\/[^/]+\. You are parent on it\.\n$/);
+  });
+});

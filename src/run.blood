@@ -29,11 +29,21 @@ pub fn identify_run(run: str) -> str needs { std.sys.Fs } {
     hash_text("$run\n${id ?? ""}")
 }
 
-/// Where runs are kept.
-pub fn find_runs() -> str needs { std.sys.Env } fails { Failure } {
+/// Where runs are kept: in HERD_DIR, or else on Capy Drive, or else in the home directory.
+pub fn find_runs() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     if std.sys.Env.var_non_empty("HERD_DIR") is .Some(runs) { return runs }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail refuse("set HOME or HERD_DIR, so that runs have a place.")
-    "$home/.herd/runs"
+    "${find_drive("$home/.capy/drive") ?? home}/.herd/runs"
+}
+
+/// Whether there is a board at `run`. Capy Drive does not carry empty directories to other machines, so where one of
+/// the board is missing, this makes it again.
+pub fn open_board(run: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if !is_there("$run/board")? && !is_there("$run/.id")? { return false }
+    for path in ["$run/board", "$run/patches"] {
+        if !is_there(path)? { std.sys.Fs.make_dir_all(path) catch { e => fail explain("make", e) } }
+    }
+    true
 }
 
 /// The absolute path of `path`, through any links, also when nothing is there yet.

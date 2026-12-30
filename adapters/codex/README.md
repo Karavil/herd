@@ -20,7 +20,7 @@ The `workspace-write` sandbox of Codex does not let commands write to your home 
 writable_roots = ["/home/you/.herd"]
 ```
 
-If you set `HERD_DIR`, add that folder too.
+If your boards are in `HERD_DIR` or on Capy Drive, add that folder too.
 
 To remove the adapter, run `codex plugin remove herd@herd` and `codex plugin marketplace remove herd`.
 

@@ -1,0 +1,27 @@
+namespace herd
+
+/// The scopes of Capy Drive, from the one that the most agents share to the one that the fewest do.
+const DRIVE_SCOPES: [str; 4] = ["org-", "project-", "project-user-", "user-"]
+const OWNER_WRITE: u16 = 0o200
+
+/// The drive in `drives` that keeps the runs, or none on a machine that has no Capy Drive. Every machine of a thread
+/// has the same drives, so each of them gets the same answer. src/plugin/runs.ts gives that answer too.
+pub fn find_drive(drives: str) -> Option<str> needs { std.sys.Fs } {
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(drives)
+    let names = (entries ?? return .None).map { entry => entry.name.clone() }
+    names.sort()
+    for scope in DRIVE_SCOPES {
+        for name in names {
+            let is_in_scope = name.starts_with(scope) && !(scope == "project-" && name.starts_with("project-user-"))
+            if is_in_scope && is_writable_directory("$drives/$name") { return .Some("$drives/$name") }
+        }
+    }
+    .None
+}
+
+/// This asks for the mode, because a sandbox can refuse a write that the hooks outside of it can make, and both have
+/// to find the same runs.
+priv fn is_writable_directory(path: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if stat is .Some(stat) { stat.kind == .Dir && stat.mode & OWNER_WRITE != 0 } else { false }
+}

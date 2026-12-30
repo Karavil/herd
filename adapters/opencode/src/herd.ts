@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { findRuns } from "./runs.ts";
 
 type Agent = { root: string; name: string };
 
@@ -48,7 +48,7 @@ export function connectHerd(getParentID: (sessionID: string) => Promise<string |
     async getNews(sessionID: string): Promise<string> {
       try {
         const { root } = await getAgent(sessionID);
-        const runs = process.env.HERD_DIR || join(homedir(), ".herd/runs");
+        const runs = process.env.HERD_DIR || findRuns();
         return existsSync(join(runs, ".by-thread", root)) ? await sync(sessionID) : "";
       } catch {
         return "";

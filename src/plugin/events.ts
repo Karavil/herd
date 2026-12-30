@@ -3,6 +3,7 @@ import { readLoginShell } from "./login-shell.ts";
 import { nudgeAfterWork, nudgeAtStart, skipNudges } from "./nudge.ts";
 import { installProgram, isHerd, isSupported, linkCommand } from "./program.ts";
 import { isRepositoryWork, type ToolCall } from "./repository-work.ts";
+import { findDriveRuns } from "./runs.ts";
 import { hasBoard, readSession, saveSession, type Session } from "./session.ts";
 
 type Answer = { context: string } | undefined;
@@ -41,7 +42,7 @@ async function openSession(ctx: Context): Promise<Session | undefined> {
     if (isSupported()) throw new Error("herd: bash -lc gave no answer, so HERD_DIR is not known");
     return;
   }
-  const herdDir = process.env.HERD_DIR || shell.herdDir;
+  const herdDir = process.env.HERD_DIR || shell.herdDir || findDriveRuns();
   const nudgeMode = process.env.HERD_NUDGE_MODE || shell.nudgeMode;
   if (isSupported()) {
     const program = await installProgram(ctx);

@@ -16,7 +16,7 @@ pub fn read_logs(run: str, since: Cursor) -> Vec<Log> needs { std.sys.Clock, std
 
 /// Refuses a directory that `init` did not make, so that a mistyped path makes no second board.
 pub fn check_board(run: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
-    if !is_there("$run/board")? { fail Failure { error: .NoBoard, message: "there is no board at $run. `herd init <slug>` makes one and prints its path." } }
+    if !open_board(run)? { fail Failure { error: .NoBoard, message: "there is no board at $run. `herd init <slug>` makes one and prints its path." } }
 }
 
 pub fn is_there(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {

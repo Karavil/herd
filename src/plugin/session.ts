@@ -1,11 +1,12 @@
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "./context.ts";
 import { replaceFile } from "./files.ts";
+import { findRuns } from "./runs.ts";
 
 /** What the start of a session finds out for the tool calls after it. */
 export type Session = {
+  /** HERD_DIR, or the place on Capy Drive. Empty when there is neither, and then each call looks again. */
   readonly herdDir: string;
   readonly nudgeMode: string;
   /** The herd program that hooks run, or empty when this machine has none. */
@@ -34,7 +35,7 @@ export function readSession(ctx: Context): Session | undefined {
 /** Most threads have no board, so a tool call in one costs a single stat here and starts no process. */
 export function hasBoard(herdDir: string, rootThreadId: string): boolean {
   try {
-    const link = join(herdDir || join(homedir(), ".herd/runs"), ".by-thread", rootThreadId);
+    const link = join(herdDir || findRuns(), ".by-thread", rootThreadId);
     return statSync(link, { throwIfNoEntry: false }) !== undefined;
   } catch {
     return false;

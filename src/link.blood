@@ -27,9 +27,9 @@ pub fn link_thread(runs: str, thread: str, place: str) needs { std.sys.Clock, st
 /// The path of the run that `thread` has open. When it has none, it gets the run named `slug`, and agents
 /// that ask at the same time all get the same one.
 pub fn join_run(runs: str, slug: str, thread: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
-    if find_run(runs, thread)? is .Some(run) && is_there("$run/board")? { return find_place(run)? }
+    if find_run(runs, thread)? is .Some(run) && open_board(run)? { return find_place(run)? }
     let change = change_link(runs, thread) { linked => try {
-        if linked is .Some(run) && is_there("${locate_run(runs, run)}/board")? {
+        if linked is .Some(run) && open_board(locate_run(runs, run))? {
             linked.clone()
         } else {
             let path = create_run(runs, slug, true)?

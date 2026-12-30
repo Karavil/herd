@@ -1,0 +1,59 @@
+namespace herd
+
+test "runs are kept in HERD_DIR, or else on the drive that the most agents share, or else in the home directory" {
+    let cases = [
+        ("org-b org-a project-a project-user-a user-a", "org-a")
+        ("project-user-a project-z project-b user-a", "project-b")
+        ("user-a project-user-b project-user-a", "project-user-a")
+        ("user-b user-a captain-a", "user-a")
+        ("captain-a automation-a organization my-org-a", "")
+        ("", "")
+    ]
+    for (names, chosen) in cases {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.with_prefix("drive")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let home = dir.path()
+            for name in names.split(" ") { std.sys.Fs.make_dir_all("$home/.capy/drive/$name")? }
+            provide { std.sys.Env.Test } {
+                std.sys.Env.Test.set("HOME", home)
+                assert find_runs()? == if chosen == "" { "$home/.herd/runs" } else { "$home/.capy/drive/$chosen/.herd/runs" }
+                std.sys.Env.Test.set("HERD_DIR", "/runs")
+                assert find_runs()? == "/runs"
+            }
+        }
+    }
+}
+
+test "a drive that is a file or that its owner cannot write to is left out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("drive")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let drives = dir.path()
+        std.sys.write_text("$drives/org-a", "")?
+        std.sys.Fs.create_dir_mode("$drives/org-b", 0o500)?
+        assert find_drive(drives) is .None
+        std.sys.Fs.make_dir_all("$drives/user-a")?
+        assert find_drive(drives) == .Some("$drives/user-a")
+        std.sys.Fs.make_dir_all("$drives/org-c")?
+        assert find_drive(drives) == .Some("$drives/org-c")
+    }
+}
+
+test "a second machine finds the board that a disk brought without its empty directories, and changes no link" {
+    for line in ["init --existing --thread jam_root", "status /runs/1970-01-01-r", "patches /runs/1970-01-01-r", "post /runs/1970-01-01-r --from sub:1 x", "hook-sync --root-thread jam_root --thread jam_1 --subagent 1"] {
+        provide { Fakes } {
+            std.sys.Env.Test.set("HERD_DIR", "/runs")
+            let run = ask("init r --thread jam_root".split(" "))?.trim()
+            for name in ["board", "patches"] { std.sys.Fs.remove_tree("$run/$name")? }
+            // A command that would change the link fails here, because another one has its turn.
+            std.sys.Fs.make_dir_all("/runs/.by-thread/.jam_root.turn")?
+            let answer = ask(line.split(" "))?
+            assert !answer.starts_with("1 ") || answer == "1\n"
+            if line.starts_with("init") { assert answer == "$run\n" }
+            if line.starts_with("hook-sync") { assert answer.starts_with("Herd board: $run. You are sub:1 on it.") }
+            assert std.sys.Fs.exists("$run/board")? && std.sys.Fs.exists("$run/patches")?
+            assert std.sys.Fs.read_text("/runs/.by-thread/jam_root")? == "1970-01-01-r\n"
+        }
+    }
+}
