@@ -3,6 +3,9 @@ namespace herd
 /// The agent at the root of a tree. A subagent is `sub:<path>`, such as sub:2.1.
 pub const PARENT: str = "parent"
 
+/// How the id of a Capy thread starts.
+pub const CAPY_THREAD: str = "jam_"
+
 /// A name becomes part of a file name, where each byte can take three.
 pub const MAX_NAME_BYTES: u64 = 72
 
@@ -33,11 +36,11 @@ pub fn read_names(option: str, listed: [str]) -> Vec<str> fails { Failure } {
 }
 
 /// The names of the agent that runs this command, the one it posts under first. When this machine runs
-/// several, nothing says which of them is asking, and a guess would post as another agent.
+/// several and the shell names none, a guess would post as another agent.
 pub fn find_agent(option: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let agents = find_agents()?
     if agents.is_empty() { fail refuse("nothing here says which agent this is, so $option has to, as in $option parent.") }
-    if agents.len() > 1 { fail refuse("${std.text.join(agents.map { names => names[0].clone() }, ", ")} all run on this machine, so say which one you are with $option.") }
+    if agents.len() > 1 { fail refuse("${std.text.join(agents.map { names => names[0].clone() }, ", ")} all run on this machine, so say which one you are with $option. The hooks told you your name when you joined the board.") }
     agents[0].clone()
 }
 
@@ -47,10 +50,24 @@ pub fn is_here(name: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { Fail
     agents.is_empty() || agents.any { names => names.contains(name) }
 }
 
+/// What to tell an agent that posted as `from` when no agent has that name. Hooks go by the names, so they give it its
+/// own posts, and give nobody what is sent to that name. A machine whose hooks know no agent of the thread has no
+/// names to go by.
+pub fn warn_alias(from: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    if from == PARENT || from.starts_with("sub:") || from.starts_with(CAPY_THREAD) { return .None }
+    let agents = read_agents(find_thread(.None)? ?? return .None)
+    if agents.is_empty() || agents.any({ names => names.contains(from) }) { return .None }
+    let name = quote_word(from)
+    .Some("warning: posted, but $name is not the name of an agent here: those are $PARENT, sub:<path> and thread ids. Hooks give you this post as if another agent wrote it, and give nobody what is sent --to $name. Post under the name that the hooks told you when you joined the board.")
+}
+
 /// `names`, and the other names that this machine knows for the same agent.
 pub fn add_aliases(names: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let all = names.clone()
-    for agent in find_agents()? {
+    // The shell can name an agent by one of its names, and the hooks of this machine know all of them.
+    let known = if find_thread(.None)? is .Some(thread) { read_agents(thread) } else { [] }
+    if find_shell_agent()? is .Some(agent) { known.push(agent) }
+    for agent in known {
         if !agent.any({ name => names.contains(name) }) { continue }
         for name in agent { if !all.contains(name) { all.push(name.clone()) } }
     }

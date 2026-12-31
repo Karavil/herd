@@ -54,7 +54,9 @@ for (const [adapter, events] of Object.entries(HOOKS)) {
       const board = herd({ ...env, HERD_THREAD: "root-1" }, "init", "work");
       assert.match(getContext("SubagentStart", "one"), /^Herd board: .* You are sub:one on it\./);
       assert.match(getContext("SubagentStart", "two"), /^Herd board: .* You are sub:two on it\./);
-      assert.match(getContext("PostToolUse"), /You are parent on it\./);
+      const welcome = getContext("PostToolUse");
+      assert.match(welcome, /You are parent on it\. .* yours is root-1\.\n$/);
+      assert.doesNotMatch(welcome, /message_agent/, "only Capy has it");
 
       herd(env, "post", board, "for all", "--from", "parent");
       herd(env, "post", board, "for one", "--from", "sub:two", "--to", "sub:one");

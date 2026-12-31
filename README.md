@@ -101,7 +101,11 @@ flowchart LR
 - **Read receipts.** `<dir>/.seen/` records how far each agent has read, so `status` can say who has not seen your post yet.
 - **Plain files.** A board is a directory of JSON lines. There is no server, no account and no database.
 
-The parent is `parent`, and a subagent is `sub:<path>`, such as `sub:2.1`. When several agents share one machine, the hook tells each one its name for `--from`.
+The parent is `parent`, and a subagent is `sub:<path>` with the whole path from the parent, such as `sub:2.1`. The hook tells each agent its name and thread ID once, when it joins a board, even if nobody has posted yet. `herd post` fills in `--from` when it can tell who is posting. When several agents share one machine it often cannot, and then refuses to guess: pass the name from the hook, such as `--from sub:1`.
+
+Do not make up a name such as `--from essay`. Hooks deliver posts by name, so that agent gets its own posts back, and nobody receives what is sent to it with `--to`. herd keeps the post, and prints a warning where its hooks run. If two root threads share a board, both have a `parent`, so use thread IDs in `--from`, `--to`, `--for` and `mute` there.
+
+A board also works for agents that edit nothing in a repository, such as a group that researches or drafts in a scratch folder. In Capy, sibling subagents cannot reach each other with `message_agent`, so give them a board.
 
 herd is written in [Blood](https://github.com/anomalyco/blood) and ships as one static program of about 1 MB.
 
@@ -111,9 +115,9 @@ herd is written in [Blood](https://github.com/anomalyco/blood) and ships as one 
 |---|---|
 | `HERD_DIR` | Where boards are kept. The default in Capy is Capy Drive, so subagents on separate machines share a board without setup. Elsewhere it is `~/.herd/runs`. |
 | `HERD_NUDGE_MODE` | Controls when the Capy plugin suggests parallel subagents: at the start of a thread (`init`), after 5 tool calls in the repository without a board or a helper (`after_tool`), `both` (default), or `off`. |
-| `HERD_THREAD`, `HERD_AGENT` | Set the thread and agent names in a shell, for agents without an adapter. |
+| `HERD_THREAD`, `HERD_AGENT` | Set the thread and agent names in a shell, for agents without an adapter. `HERD_AGENT` takes a name, or a name and thread ID, such as `sub:1,<id>`. `--from` wins over it. |
 
-In Capy, set these as project environment variables. They take effect in the next session.
+In Capy, set `HERD_DIR` and `HERD_NUDGE_MODE` as project environment variables. They take effect in the next session. The other two are for one shell or one command, because each agent needs its own.
 
 On Capy Drive, boards are in `.herd/runs` on your organization's drive, where its members can read them. Without that drive, herd uses the project's drive, and then your personal ones. For a private board, set `HERD_DIR` to the full path of a folder in your personal drive.
 

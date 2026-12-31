@@ -19,6 +19,14 @@ pub fn check_board(run: str) needs { std.sys.Clock, std.sys.Fs } fails { Failure
     if !open_board(run)? { fail Failure { error: .NoBoard, message: "there is no board at $run. `herd init <slug>` makes one and prints its path." } }
 }
 
+/// The text of the file at `path`, or none when there is no file. Text that is not UTF-8 counts as empty.
+pub fn read_if_there(path: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    let bytes = retry_stale() { try std.sys.Fs.read(path) } catch {
+        e => if e.kind == .NotFound { return .None } else { fail explain("read", e) }
+    }
+    .Some(bytes.to_str() ?? "")
+}
+
 pub fn is_there(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
     retry_stale() { try std.sys.Fs.exists(path) } catch { e => fail explain("open", e) }
 }

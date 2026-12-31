@@ -13,6 +13,12 @@ pub struct News {
     left_out: u64
 }
 
+/// What the agent `name` of `thread` has to know once to take part in a board.
+pub fn format_welcome(run: str, name: str, thread: str) -> str {
+    let siblings = if thread.starts_with(CAPY_THREAD) { " Siblings cannot reach each other with message_agent, so use this board." } else { "" }
+    "Herd board: ${quote_word(run)}. You are $name on it. Post with: herd post ${quote_word(run)} --from ${quote_word(name)} <message>, and add --to with a name, such as $PARENT, to tell one agent. Hooks give you what others post, so do not poll. When two root threads share a board, each can have a $name, so use thread ids as names there: yours is $thread.$siblings\n"
+}
+
 /// What to tell the agent of these `names` about `entries`, which are by time and came after `since`. When they do not
 /// all fit, the ones that matter most are kept, and the last line says how to read the others.
 pub fn format_news(run: str, names: Vec<str>, since: str, entries: [NumberedEntry]) -> News {

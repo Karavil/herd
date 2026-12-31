@@ -65,3 +65,9 @@ test "news quotes each word of its command that a shell would read more into" {
     assert std.text.lines(text)[0].contains(r" '/runs/it'\''s;id'")
     assert text.trim().ends_with(r"(run: herd read '/runs/it'\''s;id' --since 'a b:9' --for 'sub:$(id),jam_me')")
 }
+
+test "a welcome says how to post, and names the ways between agents that the agent has" {
+    let shared = "Herd board: '/my runs/r'. You are sub:2.1 on it. Post with: herd post '/my runs/r' --from sub:2.1 <message>, and add --to with a name, such as parent, to tell one agent. Hooks give you what others post, so do not poll. When two root threads share a board, each can have a sub:2.1, so use thread ids as names there: yours is"
+    assert format_welcome("/my runs/r", "sub:2.1", "ses_1") == "$shared ses_1.\n"
+    assert format_welcome("/my runs/r", "sub:2.1", "jam_1") == "$shared jam_1. Siblings cannot reach each other with message_agent, so use this board.\n"
+}

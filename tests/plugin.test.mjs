@@ -5,7 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -123,6 +123,11 @@ function makeSwarm() {
   return { directory, repoDir, logs, link: join(logs, ".by-thread/jam_root"), addAgent };
 }
 
+/** What an agent is told once, at its first hook on a board. */
+const welcome = (run, name = "parent", threadId = "jam_root") =>
+  "Herd board: " + run + ". You are " + name + " on it. Post with: herd post " + run + " --from " + name + " <message>, and add --to with a name, such as parent, to tell one agent. Hooks give you what others post, so do not poll. " +
+  "When two root threads share a board, each can have a " + name + ", so use thread ids as names there: yours is " + threadId + ". Siblings cannot reach each other with message_agent, so use this board.\n";
+
 /** A parent and two subagents, each on its own machine, whose thread has a run that they all know of. */
 async function makeBoard() {
   const swarm = makeSwarm();
@@ -132,7 +137,7 @@ async function makeBoard() {
   for (const agent of [parent, one, two]) assert.equal(await agent.start(), undefined);
   const run = (await parent.herd("init", "test")).trim();
   for (const [agent, name] of [[parent, "parent"], [one, "sub:1"], [two, "sub:2"]]) {
-    assert.deepEqual(await agent.useTool(), { context: "Herd board: " + run + ". You are " + name + " on it.\n" });
+    assert.deepEqual(await agent.useTool(), { context: welcome(run, name, agent.ctx.threadId) });
   }
   return { ...swarm, parent, one, two, run };
 }
@@ -415,7 +420,7 @@ test("10. HERD_DIR and HERD_NUDGE_MODE come from the hook's environment, or else
   await t.test("from a login shell only", async () => {
     const { agent, run } = await openBoard();
     assert.equal(process.env.HERD_DIR, undefined);
-    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.useTool()).context, welcome(run));
   });
   await t.test("from a login shell that prints noise before, between and after", async () => {
     const { agent, run } = await openBoard(({ logs }) => ({
@@ -425,14 +430,14 @@ test("10. HERD_DIR and HERD_NUDGE_MODE come from the hook's environment, or else
         "export HERD_DIR='" + logs + "' HERD_NUDGE_MODE=off",
       ].join("\n"),
     }));
-    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.useTool()).context, welcome(run));
   });
   await t.test("the default place when neither sets it", async () => {
     const agent = makeSwarm().addAgent(undefined, { profile: "export HERD_NUDGE_MODE=off" });
     await agent.start();
     const run = (await agent.type("herd init test")).stdout.trim();
     assert.equal(run.startsWith(join(agent.home, ".herd/runs/")), true, run);
-    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.useTool()).context, welcome(run));
   });
   await t.test("the hook's environment wins", async () => {
     const { logs, addAgent } = makeSwarm();
@@ -445,7 +450,7 @@ test("10. HERD_DIR and HERD_NUDGE_MODE come from the hook's environment, or else
       delete process.env.HERD_NUDGE_MODE;
     }
     const run = (await agent.herd("init", "test")).trim();
-    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.useTool()).context, welcome(run));
   });
   await t.test("a plugin added in the middle of a session still gives news", async () => {
     const swarm = makeSwarm();
@@ -477,7 +482,7 @@ test("11. the init nudge comes once, at the first start of a root thread with no
     await helper.start();
     const run = (await helper.herd("init", "test")).trim();
     const agent = addAgent(undefined, { mode: "both" });
-    assert.equal((await agent.start()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.start()).context, welcome(run));
     await helper.herd("close", run);
     assert.equal(await agent.start(), undefined);
     for (let call = 0; call < 6; call++) assert.equal(await agent.useTool(onFile("read", "a.ts")), undefined);
@@ -783,7 +788,7 @@ test("18. agents on machines of their own share the board on Capy Drive with no 
     assert.equal(readHerdDir(agent), logs);
     const run = (await agent.type("herd init --existing")).stdout.trim();
     assert.equal(dirname(run), logs);
-    assert.equal((await agent.useTool()).context, "Herd board: " + run + ". You are parent on it.\n");
+    assert.equal((await agent.useTool()).context, welcome(run));
     assert.equal(fs.existsSync(runs), false);
   });
   await t.test("a session that started before the drive was there finds it", async () => {
@@ -794,7 +799,7 @@ test("18. agents on machines of their own share the board on Capy Drive with no 
     agent.mount();
     const run = (await agent.type("herd init --existing")).stdout.trim();
     assert.equal(dirname(run), runs);
-    assert.match((await agent.useTool()).context, /^Herd board: .*\/org-a\/\.herd\/runs\/[^/]+\. You are parent on it\.\n$/);
+    assert.equal((await agent.useTool()).context, welcome(join(agent.home, ".capy/drive/org-a/.herd/runs", basename(run))));
   });
   await t.test("the hooks follow the herd command to a drive that more agents share", async () => {
     const { directory, addAgent } = makeDrive();
@@ -806,7 +811,7 @@ test("18. agents on machines of their own share the board on Capy Drive with no 
     fs.mkdirSync(join(drives, "org-a"));
     const run = (await agent.type("herd init --existing")).stdout.trim();
     assert.equal(dirname(run), join(drives, "org-a/.herd/runs"));
-    assert.match((await agent.useTool()).context, /^Herd board: .*\/org-a\/\.herd\/runs\/[^/]+\. You are parent on it\.\n$/);
+    assert.equal((await agent.useTool()).context, welcome(join(agent.home, ".capy/drive/org-a/.herd/runs", basename(run))));
   });
   await t.test("a board that is open in the home directory stays the board, also for a session that 0.1.1 saved", async () => {
     const { runs, addAgent } = makeDrive();

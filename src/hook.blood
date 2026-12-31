@@ -48,8 +48,9 @@ pub fn read_call(text: str) -> Call fails { Failure } {
 
 /// Prints what the other agents of the run have posted for this agent since the last call, and then
 /// remembers it. Calls at the same time wait for each other, so no entry comes twice. A muted agent gets
-/// nothing, and what it missed once it is no longer muted. At the start of a session, and at the first call in
-/// a run, any agent is told of the board and of its own name there.
+/// nothing, and what it missed once it is no longer muted. The first call in a run welcomes any agent, also when the
+/// board is empty, because nothing else says which agent it is. Each later start of a session, such as after a
+/// compaction, names it again in short.
 pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
     let .Some(run) = find_run(runs, call.root_thread)? else { return }
     if !open_board(run)? { return }
@@ -59,36 +60,38 @@ pub fn give_news(runs: str, call: Call) needs { std.sys.Clock, std.sys.Env, std.
     // How far this agent is in this run.
     let state = "$cursors/${call.thread}-${identify_run(run)}"
     std.sys.Fs.with_lock("$state.lock", .Exclusive) {
-        let saved: Option<str> = try std.sys.Fs.read_text(state)
-        let is_first = saved is .None
+        let saved = read_if_there(state)?
+        // Not the same as having a cursor, which 0.1.3 could save without a welcome.
+        let is_named = is_there("$state.named")?
         // The hook that starts an agent can have missed it, and then nothing else says that it runs here.
-        if is_first { remember_agent(call.root_thread, names)? }
-        let greeting = if call.is_session_start || is_first { greet(run, names[0], read_agents(call.root_thread).len() > 1) } else { "" }
+        if !is_named { remember_agent(call.root_thread, names)? }
+        let greeting = if !is_named {
+            format_welcome(run, names[0], call.thread)
+        } else if call.is_session_start {
+            greet(run, names[0], read_agents(call.root_thread).len() > 1)
+        } else { "" }
         // 0.1.0 could save a writer that is now refused. Then the agent hears all of the board again.
         let last: Option<Cursor> = try Cursor.parse(saved ?? "0")
         let cursor = drop_lost_marks(run, last ?? Cursor { marks: [] })
         let since = cursor.to_text()
-        if is_first { std.sys.Fs.write_atomic(state, since)? }
-        if is_muted(run, names)? {
-            std.sys.Stdio.write_out(call.frame(greeting))?
-            return
-        }
-        let found = read_entries(run, cursor, Wanted.for_agent(names))?
+        let is_quiet = is_muted(run, names)?
+        let found = if is_quiet { Entries { entries: [], next_cursor: since.clone(), unreadable: [] } } else { read_entries(run, cursor, Wanted.for_agent(names))? }
         let news = format_news(run, names, since, found.entries)
         std.sys.Stdio.write_out(call.frame("$greeting${news.text}"))?
         if found.next_cursor != since {
             // This can wait for a slow disk until the harness ends the hook and drops what it printed. So the cursor
-            // moves last, and the next hook says it again.
+            // and the marker of the welcome come last, and the next hook says it again.
             let _ = record_seen(run, names, cursor, Cursor.parse(found.next_cursor)?, news.left_out)
             std.sys.Fs.write_atomic(state, found.next_cursor)?
         }
+        if !is_named { std.sys.Fs.write_atomic("$state.named", "")? }
     } catch {
         std.sys.IoError { kind, path } => fail explain("use", std.sys.IoError { kind, path })
         Failure { error, message, path } => fail Failure { error, message, path }
     }
 }
 
-/// Agents that share a machine have to say who they are, and only this tells some of them.
+/// The welcome in short. Agents that share a machine have to say who they are, and only hooks tell some of them.
 priv fn greet(run: str, name: str, is_shared: bool) -> str {
     let hint = if is_shared { " Post with: herd post ${quote_word(run)} --from ${quote_word(name)} <message>" } else { "" }
     "Herd board: ${quote_word(run)}. You are $name on it.$hint\n"

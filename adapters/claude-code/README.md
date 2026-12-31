@@ -21,4 +21,4 @@ The hooks `SessionStart`, `SubagentStart`, `PostToolUse` and `PostToolUseFailure
 
 ## Limits
 
-- Claude Code does not tell a shell command which subagent runs it. So a subagent has to post with `--from`, and herd tells it its name when it starts.
+- Claude Code does not tell a shell command which subagent runs it. So a subagent has to post with `--from`, and herd tells it its name when it joins the board. With another name, it gets its own posts back.

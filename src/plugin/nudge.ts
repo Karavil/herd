@@ -23,7 +23,7 @@ export function skipNudges(ctx: Context): void {
 /** The hint for the start of a thread that has no board. Once per root thread. */
 export function nudgeAtStart(ctx: Context, { nudgeMode, command }: Session): string {
   if (ctx.subagentPath !== undefined || !isOn("init", nudgeMode) || !claimNudge(ctx, "init")) return "";
-  return `For work with independent parts, rival causes, or a risky design, start parallel subagents early. For 3 or more writers, open a shared board before you start them: run="$(${command} init --existing)", and give each writer that path, also on separate machines. Post pointers, never secrets.\n`;
+  return `For work with independent parts, rival causes, or a risky design, start parallel subagents early. For 3 or more writers, or any agents that hand work to each other, open a shared board before you start them, since siblings cannot message each other: run="$(${command} init --existing)", and give each agent that path, also on separate machines. Post pointers, never secrets.\n`;
 }
 
 /** Counts a tool call that works in the repository, and gives the hint when an agent has made several alone. Once per root thread. */

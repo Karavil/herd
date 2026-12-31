@@ -28,7 +28,7 @@ test "a command posts as the agent of its machine, and has to say which when the
         assert start("jam_root", "jam_2", "2")? == ""
         assert std.sys.Fs.read_text("/home/me/.herd/state/agents/jam_root")? == "parent,jam_root\nsub:2,jam_2\n"
         assert ask(post)? == "2 invalid_arguments"
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("parent, sub:2 all run on this machine")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("parent, sub:2 all run on this machine, so say which one you are with --from. The hooks told you your name")
         assert ask(["watch", "$run", "--once"])? == "2 invalid_arguments"
         assert ask(["post", "$run", "--from", "parent", "--kind", "finding", "x"])? == "2\n"
         assert start("jam_other", "jam_3", "2.1")? == ""
@@ -46,6 +46,66 @@ test "a command posts as the agent of its machine, and has to say which when the
     }
 }
 
+test "HERD_AGENT names the agent of a command on a shared machine by any of its names, and --from wins over it" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        let post: Vec<str> = ["post", "$run", "x"]
+        assert start("jam_root", "jam_root", "")? == ""
+        assert start("jam_root", "jam_2", "2")? == ""
+        std.sys.Env.Test.set("HERD_AGENT", "sub:2, jam_2")
+        assert ask(post)? == "1\n" && std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.read_text("$run/board/${name_file("sub:2")}.jsonl")?.contains("\"from\":\"sub:2\"")
+        assert ask(["post", "$run", "--from", "parent", "--to", "jam_2", "you"])? == "1\n"
+        write_entry(run, "jam_2", "2026-01-01T00:00:00Z", "own")?
+        let woken = ask("watch $run --once --since 0 --timeout-s 1".split(" "))?
+        assert woken.contains("[DIRECT -> jam_2] ") && !woken.contains("own") && !woken.contains(" sub:2 finding")
+        std.sys.Env.Test.set("HERD_AGENT", "sub:2")
+        assert ask("watch $run --once --since 0 --timeout-s 1".split(" "))? == woken
+        std.sys.Env.Test.set("HERD_AGENT", "a,,b")
+        assert ask(post)? == "2 invalid_arguments"
+        assert ask(["post", "$run", "--from", "parent", "x"])? == "2\n"
+    }
+}
+
+test "on a board that two root threads share, the thread ids that the welcome gives reach the other tree" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HERD_DIR", "/runs")
+        let run = ask(["init", "r", "--thread", "jam_a"])?.trim()
+        assert ask(["init", "--dir", "$run", "--thread", "jam_b"])? == "$run\n"
+        assert start("jam_a", "jam_a1", "1")? == format_welcome(run, "sub:1", "jam_a1")
+        assert start("jam_b", "jam_b1", "1")? == format_welcome(run, "sub:1", "jam_b1")
+        assert ask(["post", "$run", "--from", "jam_a1", "--to", "jam_b1", "from a"])? == "1\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert !start("jam_b", "jam_b", "")?.contains("from a")
+        assert ask("hook-sync --root-thread jam_b --thread jam_b1 --subagent 1".split(" "))?.ends_with(" jam_a1 finding: from a\n")
+        assert ask("hook-sync --root-thread jam_a --thread jam_a1 --subagent 1".split(" "))? == ""
+    }
+}
+
+test "a post under a name that no agent has is kept, with a warning where hooks run" {
+    provide { Fakes } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let run = make_run()?
+        assert ask(["post", "$run", "--from", "w1", "x"])? == "1\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert start("ses-root", "ses-root", "")? == ""
+        assert start("ses-root", "ses-1", "1")? == ""
+        assert ask(["post", "$run", "--from", "my essay", "--json", "x"])? == "{\"line\":1}\n"
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.lines(said).len() == 1 && said.starts_with("warning: posted, but 'my essay' is not the name of an agent here")
+        assert said.contains("sent --to 'my essay'.")
+        for name in ["parent", "sub:1", "sub:7.2", "ses-1", "jam_other"] {
+            let _ = ask(["post", "$run", "--from", "$name", "x"])?
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+        std.sys.Env.Test.set("HERD_AGENT", "essay")
+        assert ask(["post", "$run", "x"])? == "1\n" && std.sys.Stdio.Capture.stderr_text()?.starts_with("warning: posted, but essay is not")
+        std.sys.Env.Test.set("HERD_THREAD", "no/id")
+        assert ask(["post", "$run", "--from", "w1", "x"])? == "2\n"
+    }
+}
+
 test "a muted agent is told nothing until it is unmuted, can post, and then misses nothing" {
     provide { Fakes } {
         std.sys.Env.Test.set("HERD_DIR", "/runs")
@@ -56,7 +116,7 @@ test "a muted agent is told nothing until it is unmuted, can post, and then miss
         assert std.sys.Fs.list("$run/.muted")?.len() == 1 && std.sys.Fs.stat("$run/.muted/sub%3A5")?.len == 0
         write_entry(run, "w1", "2026-01-01T00:00:01Z", "all")?
         let _ = ask(["post", "$run", "--from", "parent", "--to", "sub:5", "--kind", "warn", "you"])?
-        assert ask(hook)? == "Herd board: $run. You are sub:5 on it.\n"
+        assert ask(hook)? == format_welcome(run, "sub:5", "jam_5")
         assert ask(hook)? == ""
         assert ask(other)?.ends_with(":\n2026-01-01T00:00:01Z w1 finding: all\n")
         assert ask(["post", "$run", "--from", "sub:5", "--kind", "warn", "bad"])? == "1\n"
