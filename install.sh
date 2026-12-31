@@ -10,7 +10,7 @@
 # HERD_DOWNLOAD_URL is the folder of the release files.
 set -eu
 
-version=0.1.3
+version=0.1.4
 repository=Karavil/herd
 directory=${HERD_INSTALL_DIR:-$HOME/.local/bin}
 download_url=${HERD_DOWNLOAD_URL:-https://github.com/$repository/releases/download/v$version}

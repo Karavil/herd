@@ -176,7 +176,7 @@ const AFTER_TOOL = /^5 tool calls in this repository so far, .*run="\$\(herd ini
 test("1. hooks.ts is a static literal, and the plugin imports only what Capy allows", () => {
   const manifest = JSON.parse(fs.readFileSync(join(plugin, "plugin.json"), "utf8"));
   assert.equal(manifest.name, "herd");
-  assert.equal(manifest.version, "0.1.3");
+  assert.equal(manifest.version, "0.1.4");
   assert.equal(manifest.extensions["ai.capy"].hooks, "./hooks.ts");
   assert.deepEqual(Object.keys(definition), ["name", "hooks"]);
   assert.equal(definition.name, manifest.name);
@@ -593,7 +593,7 @@ test("13. herd is a command in the agent's shell after the first start", async (
     const agent = makeSwarm().addAgent();
     assert.equal(await agent.start(), undefined);
     assert.equal(fs.readlinkSync(agent.link), agent.program);
-    assert.equal(await typeVersion(agent), "herd 0.1.3\n");
+    assert.equal(await typeVersion(agent), "herd 0.1.4\n");
   });
   await t.test("a link of an older version is replaced, also when it leads nowhere", async () => {
     for (const isThere of [true, false]) {
@@ -625,7 +625,7 @@ test("13. herd is a command in the agent's shell after the first start", async (
       const answer = await agent.start();
       assert.equal(describe(), before, name);
       assert.equal(answer?.context, command && "Run herd as " + command + " here, because your shell does not find it by name.\n", name);
-      if (command) assert.equal(await typeVersion(agent, command), "herd 0.1.3\n");
+      if (command) assert.equal(await typeVersion(agent, command), "herd 0.1.4\n");
     }
   });
   await t.test("no link is made when the shell finds herd elsewhere", async () => {
@@ -642,7 +642,7 @@ test("13. herd is a command in the agent's shell after the first start", async (
     const { context } = await agent.start();
     assert(context.startsWith("Run herd as " + agent.link + " here"), context);
     assert(context.includes('run="$(' + agent.link + ' init --existing)"'), context);
-    assert.equal(await typeVersion(agent, agent.link), "herd 0.1.3\n");
+    assert.equal(await typeVersion(agent, agent.link), "herd 0.1.4\n");
     const blocked = makeSwarm().addAgent();
     fs.writeFileSync(join(blocked.home, ".local"), "");
     assert((await blocked.start()).context.startsWith("Run herd as " + blocked.program + " here"));
@@ -655,7 +655,7 @@ test("13. herd is a command in the agent's shell after the first start", async (
     assert.equal(fs.readlinkSync(parent.link), parent.program);
     assert.deepEqual(fs.readdirSync(dirname(parent.link)), ["herd"]);
     assert.deepEqual(fs.readdirSync(parent.pluginDataDir).sort(), [PROGRAM, "threads"].sort());
-    assert.equal(await typeVersion(parent), "herd 0.1.3\n");
+    assert.equal(await typeVersion(parent), "herd 0.1.4\n");
     assert.equal(fs.readFileSync(join(parent.home, ".herd/state/agents/jam_root"), "utf8").trim().split("\n").length, 6);
   });
 });
